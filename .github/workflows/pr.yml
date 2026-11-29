@@ -192,8 +192,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gh-min" --strip-components=1
           echo "SWB_GH_MIN_BIN=$RUNNER_TEMP/gh-min/bin/gh" >> "$GITHUB_ENV"
       # The REQUIRE flags make a missing gh a failure, not a skip, so the leg cannot vanish.
-      # Bound parallelism and keep each file on one worker, preserving module fixtures.
-      - run: pytest tests/ -v -n 3 --dist loadfile
+      # Two legs. hooks/bash_guard.sh runs its git scan under a hard 1-3s WALL-CLOCK
+      # budget (clamped for production: Pi kills the hook at 5s), and
+      # tests/test_pi_extension.py's node adapter batches carry a 30s subprocess budget.
+      # Under -n 3 contention on 3-4 vCPU runners those budgets fire on perfectly healthy
+      # commands — both CI OSes failed with spurious "could not be checked in time"
+      # blocks and 30s driver timeouts while every logic test passed. The two
+      # wall-clock-sensitive files therefore run serially, uncontended, and only the
+      # remaining files parallelize (-n 3, one file per worker, module fixtures intact).
+      - name: Pytest (timing-sensitive, serial)
+        run: pytest tests/test_hooks.py tests/test_pi_extension.py -v
+        env:
+          SWB_REQUIRE_GH_COMPAT: '1'
+          SWB_REQUIRE_GH_MIN: ${{ runner.os == 'Linux' && runner.arch == 'X64' && '1' || '0' }}
+      - name: Pytest (parallel)
+        run: pytest tests/ -v -n 3 --dist loadfile --ignore=tests/test_hooks.py --ignore=tests/test_pi_extension.py
         env:
           SWB_REQUIRE_GH_COMPAT: '1'
           SWB_REQUIRE_GH_MIN: ${{ runner.os == 'Linux' && runner.arch == 'X64' && '1' || '0' }}
