@@ -46,6 +46,7 @@ Use this path when no coordinated-stack plan is requested.
 1. Update the owning manifest declaration.
 2. Regenerate the lockfile immediately; never commit a stale lockfile.
 3. Keep lockfile churn separate from source fixes.
+4. **Pi / pi-ai only:** when the target repository commits a model-catalog snapshot, compare it with the bundled catalog after regeneration. No catalog-data change is a no-op. On a diff, do exactly one: re-point affected policy tiers and synchronize policy contract tests plus user-facing model-selection documentation in the same PR, or update/acknowledge the snapshot with a reason the current policy remains valid. Never weaken or delete the ratchet merely to make CI green.
 
 ### Phase 3 — Build and test
 
@@ -61,6 +62,7 @@ Use this path when no coordinated-stack plan is requested.
 | Behavioral test | Dependency semantic change | Read release notes; update assertions |
 | Transitive / peer | Incompatible dependency constraints | Resolve or isolate |
 | CVE persists | Old transitive pin | Override only the affected transitive version |
+| Pi catalog ratchet | Bundled catalog differs from committed snapshot | Follow the Phase 2 re-point-or-acknowledge decision; never bypass the ratchet |
 
 **Abort path:** if a major upgrade will not reconcile cleanly, pin the last-good versions and file an issue rather than ship a half-migration.
 
@@ -111,6 +113,7 @@ Use this path only when `/swe-workbench:bump-stack` has normalized targets and s
 | Ecosystem | Bump | Regenerate lockfile | Audit |
 |---|---|---|---|
 | npm | `npm update <pkg>` / `npx npm-check-updates -u` | `npm install` | `npm audit` |
+| Pi / pi-ai (npm) | `npm update @earendil-works/pi-coding-agent` | `npm install`; then conditionally review the catalog snapshot | `npm audit` |
 | pnpm | `pnpm update <pkg>` | `pnpm install` | `pnpm audit` |
 | yarn | `yarn upgrade <pkg>` | `yarn install` | `yarn npm audit` |
 | cargo | `cargo update -p <crate>` | `cargo update` | `cargo audit` |
