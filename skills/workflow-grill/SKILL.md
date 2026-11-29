@@ -1,6 +1,6 @@
 ---
 name: workflow-grill
-description: "Grill-me interrogation mode: relentlessly walk the decision tree one question at a time, interrogate requirements, self-answer from the codebase, exit on shared understanding or proceed. Activated by /swe-workbench:capture /swe-workbench:design /swe-workbench:implement /swe-workbench:architect /swe-workbench:extend /swe-workbench:debug /swe-workbench:hotfix. Not a from-scratch design flow; produces no design doc."
+description: "Grill-me interrogation mode: walk one decision at a time, self-answer from the codebase, exit on shared understanding or proceed. Activated by /swe-workbench:capture /swe-workbench:design /swe-workbench:implement /swe-workbench:architect /swe-workbench:extend /swe-workbench:debug /swe-workbench:hotfix /swe-workbench:bump-stack. Not a from-scratch design flow; emits no design doc."
 orchestrator: true
 ---
 
@@ -10,7 +10,8 @@ orchestrator: true
 
 `swe-workbench:workflow-grill` runs in the **orchestrator** (main conversation thread), inside a command's clarify
 step, **before** any subagent is delegated to. It is not a standalone workflow — it is a mode
-gate activated by the interrogation prelude in the seven interactive commands.
+gate activated by the interrogation prelude in the eight interactive commands. `/swe-workbench:bump-stack`
+defaults directly to grill; the older seven interactive commands use the shared chooser.
 
 It produces one output: a `## Resolved decisions` block that the command threads into its normal
 artifact/delegation step (the same way a ticket-context summary is prepended).
