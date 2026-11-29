@@ -113,7 +113,7 @@ Use this path only when `/swe-workbench:bump-stack` has normalized targets and s
 | Ecosystem | Bump | Regenerate lockfile | Audit |
 |---|---|---|---|
 | npm | `npm update <pkg>` / `npx npm-check-updates -u` | `npm install` | `npm audit` |
-| Pi / pi-ai (npm) | `npm update @earendil-works/pi-coding-agent` | `npm install`; then conditionally review the catalog snapshot | `npm audit` |
+| Pi / pi-ai (npm) | `npm update @earendil-works/pi-coding-agent` | `npm install`; then conditionally review the catalog snapshot and follow Phase 2's re-point-or-acknowledge decision | `npm audit` |
 | pnpm | `pnpm update <pkg>` | `pnpm install` | `pnpm audit` |
 | yarn | `yarn upgrade <pkg>` | `yarn install` | `yarn npm audit` |
 | cargo | `cargo update -p <crate>` | `cargo update` | `cargo audit` |

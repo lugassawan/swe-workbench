@@ -51,3 +51,4 @@ def test_pi_catalog_ratchet_is_named_in_breakage_triage_and_matrix() -> None:
 
     assert "catalog" in phase_4 and "phase 2" in phase_4
     assert "pi" in matrix and "catalog" in matrix
+    assert "phase 2" in matrix and "re-point-or-acknowledge" in matrix
