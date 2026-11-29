@@ -14,7 +14,7 @@ plan mode (plan → approval → execute) is the reference UX — Pi has none; b
 - **Entry** — each plan-armed `commands/*.md` carries one marker line, `<!-- swb-phase: plan -->`,
   after its frontmatter; the adapter arms the gate on it in the expanded prompt at
   `before_agent_start`. Content-keyed, never filename-keyed; inventory ratchet-tested.
-- **Plan-armed set** — `architect`, `audit-codebase`, `capture`, `debug`, `design`, <!-- validate: prose-ref -->
+- **Plan-armed set** — `architect`, `audit-codebase`, `bump-stack`, `capture`, `debug`, `design`, <!-- validate: prose-ref -->
   `document`, `extend`, `hotfix`, `implement`, `migrate`, `refactor`.
 - **Neutral by design** — `address-feedback`, `cleanup-merged`, `codebase-knowledge`, <!-- validate: prose-ref -->
   `converge`, `doctor`, `handoff`, `memory`, `report-issue`, `review`, `security-review`, <!-- validate: prose-ref -->
