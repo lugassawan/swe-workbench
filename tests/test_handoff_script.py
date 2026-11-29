@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import threading
@@ -60,6 +61,15 @@ def _run_handoff(*args: str, input_data: dict[str, object] | None = None, env=No
 def _initialize_repo(path: Path) -> None:
     subprocess.run(["git", "init", "--quiet", str(path)], check=True, env=dict(_CLEAN_ENV))
     subprocess.run(["git", "-C", str(path), "commit", "--allow-empty", "-m", "initial"], check=True, env=dict(_CLEAN_ENV))
+
+
+def _wait_for_path(path: Path, process: subprocess.Popen[str], timeout: float = 30.0) -> None:
+    """Block until `process` creates `path`, failing if it exits or stalls first."""
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert process.poll() is None, f"process exited before creating {path.name}: {process.communicate()}"
+        assert time.monotonic() < deadline, f"timed out waiting for {path.name}"
+        time.sleep(0.01)
 
 
 def test_handoff_script_exists_and_is_executable():
@@ -1937,41 +1947,77 @@ def test_create_revalidates_worktree_registration_after_waiting_for_lease_lock(t
     repo_key = hashlib.sha256(str((repo / ".git").resolve()).encode()).hexdigest()
     worktree_key = hashlib.sha256(str(linked.resolve()).encode()).hexdigest()
     workspace = state_dir / "workspaces" / repo_key / worktree_key
-    workspace.mkdir(parents=True)
+    # `ls-files` is create's last Git call before it locks the lease for writing, so
+    # pausing there lets this test take that lock while the script cannot be holding it.
+    shim_directory = tmp_path / "shim"
+    shim_directory.mkdir()
+    shim = shim_directory / "git"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = ls-files ]; then\n'
+        '    : > "$SWB_TEST_PAUSED"\n'
+        "    attempts=0\n"
+        '    while [ ! -e "$SWB_TEST_RESUME" ]; do\n'
+        "        attempts=$((attempts + 1))\n"
+        '        [ "$attempts" -le 600 ] || exit 70\n'
+        "        sleep 0.05\n"
+        "    done\n"
+        "fi\n"
+        'exec "$SWB_TEST_REAL_GIT" "$@"\n'
+    )
+    shim.chmod(0o700)
+    paused = tmp_path / "paused"
+    resume = tmp_path / "resume"
+    real_git = shutil.which("git", path=_CLEAN_ENV["PATH"])
+    assert real_git is not None
 
-    lock_descriptor = os.open(workspace / "lease.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
+    process = subprocess.Popen(
+        [str(SCRIPT), "create"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=linked,
+        env={
+            **_CLEAN_ENV,
+            "PATH": f"{shim_directory}{os.pathsep}{_CLEAN_ENV['PATH']}",
+            "SWE_WORKBENCH_HANDOFF_STATE_DIR": str(state_dir),
+            "SWB_TEST_PAUSED": str(paused),
+            "SWB_TEST_RESUME": str(resume),
+            "SWB_TEST_REAL_GIT": real_git,
+        },
+    )
     try:
-        process = subprocess.Popen(
-            [str(SCRIPT), "create"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=linked,
-            env={**_CLEAN_ENV, "SWE_WORKBENCH_HANDOFF_STATE_DIR": str(state_dir)},
-        )
         assert process.stdin is not None
         process.stdin.write(json.dumps(_create_input("removed-while-waiting")))
         process.stdin.close()
         process.stdin = None
-        time.sleep(0.1)
-        subprocess.run(
-            ["git", "-C", str(repo), "worktree", "remove", "--force", str(linked)],
-            check=True,
-            env=dict(_CLEAN_ENV),
-        )
-    finally:
-        fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
-        os.close(lock_descriptor)
+        _wait_for_path(paused, process)
 
-    stdout, stderr = process.communicate(timeout=10)
-    assert process.returncode != 0, stdout
-    # The fixed sleep can lose the race on a slow runner, so the worktree may already be
-    # gone before the script's first git call; that early failure is the same fail-closed outcome.
-    assert (
-        "could not execute git" in stderr
-        or "registered live worktree" in stderr
-        or "Unable to read current working directory" in stderr
-    )
+        lock_descriptor = os.open(workspace / "lease.lock", os.O_RDWR)
+        try:
+            fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            resume.touch()
+            # `latest` is written immediately before the script asks for the lock held here.
+            _wait_for_path(workspace / "latest", process)
+            # Gives a check wrongly moved ahead of the lock time to pass before the
+            # removal. Correct code is blocked on the lock, so this cannot make it fail.
+            time.sleep(0.5)
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "remove", "--force", str(linked)],
+                check=True,
+                env=dict(_CLEAN_ENV),
+            )
+        finally:
+            os.close(lock_descriptor)
+
+        stdout, stderr = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    assert process.returncode == 1, f"stdout={stdout!r} stderr={stderr!r}"
+    assert "could not execute git" in stderr
+    assert "Traceback" not in stderr
     assert not (workspace / "lease.json").exists()
