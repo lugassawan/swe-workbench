@@ -18,6 +18,7 @@ COMMANDS = [
     "address-feedback",
     "architect",
     "audit-codebase",
+    "bump-stack",
     "capture",
     "cleanup-merged",
     "codebase-knowledge",
@@ -49,6 +50,10 @@ BARE_MENTION_RE = re.compile(
 
 SCAN_DIRS = ["skills", "docs", "agents", "commands"]
 
+# Local, ignored plan artifacts are not published plugin documentation. Their approved text must
+# remain verbatim, so do not expand a command-inventory ratchet into those private copies.
+_IGNORED_DOC_PREFIXES = (Path("docs/superpowers"),)
+
 # The one sanctioned exception: on the Pi Coding Agent, prompt templates are published under
 # their flat basename — the handoff template IS `/handoff` there, and its receiver instruction
 # must carry exactly that name. Bare `/handoff` is therefore allowed only in the files that
@@ -62,7 +67,11 @@ _PI_TEMPLATE_NAME_ALLOWED_IN = {
 
 def _md_files():
     for d in SCAN_DIRS:
-        yield from (ROOT / d).rglob("*.md")
+        for path in (ROOT / d).rglob("*.md"):
+            rel = path.relative_to(ROOT)
+            if any(rel.is_relative_to(prefix) for prefix in _IGNORED_DOC_PREFIXES):
+                continue
+            yield path
     readme = ROOT / "README.md"
     if readme.is_file():
         yield readme

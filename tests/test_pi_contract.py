@@ -158,7 +158,7 @@ SKILL_IDS = {
 # Commands that declare plan-phase (docs/pi-plan-mode.md) by carrying PHASE_MARKER
 # right after their frontmatter; this list is the single inventory the two-direction ratchet pins.
 PHASE_ARMED_COMMANDS = [
-    "architect", "audit-codebase", "capture", "debug", "design", "document",
+    "architect", "audit-codebase", "bump-stack", "capture", "debug", "design", "document",
     "extend", "hotfix", "implement", "migrate", "refactor",
 ]
 PHASE_MARKER = "<!-- swb-phase: plan -->"
