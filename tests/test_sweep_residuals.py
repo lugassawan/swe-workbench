@@ -7,9 +7,9 @@ address-feedback-<N>, review-<mode>-<N> per postable specialist mode) and their
 /tmp/swe-workbench-* state-file JSON, all scoped to one specific PR number.
 
 Mirrors tests/test_delete_branches.py's harness conventions: real git repos built
-with subprocess.run(..., env=_CLEAN_ENV), no mocking of git itself. State-file tests
-use real /tmp/swe-workbench-* paths (like tests/test_clean_state_files.py) with a
-unique high PR number per test to avoid cross-test / cross-run collisions.
+with subprocess.run(..., env=_CLEAN_ENV), no mocking of git itself. Artifact tests
+call the script's internal seam with a tmp_path-bound root, so they never read or
+remove state from the live /tmp hierarchy.
 
 The `KEY=VALUE` stdout contract was later replaced with the standard JSON envelope
 (schema `swb.sweep-residuals/1`, see shared/docs/runtime-result-contract.md) —
@@ -21,10 +21,13 @@ is unchanged; a handful of dedicated tests assert the actual path/reason content
 
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -37,6 +40,7 @@ from swe_workbench_runtime import handoff_state
 
 SCRIPT = ROOT / "bin" / "swe-workbench-sweep-residuals"
 NEW_RUN_DIR = ROOT / "bin" / "swe-workbench-new-run-dir"
+REAP_RUN_DIR = ROOT / "bin" / "swe-workbench-reap-run-dir"
 REVIEW_MD = Path(__file__).parent.parent / "commands" / "review.md"
 
 TMP = Path("/tmp")
@@ -89,13 +93,131 @@ def _rimba_absent_env(fake_home: Path) -> dict:
     return env
 
 
-def _run_script(repo: Path, n: str, env: dict, *extra: str) -> subprocess.CompletedProcess:
+def _run_entrypoint(repo: Path, n: str, env: dict, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SCRIPT), n, *extra],
         cwd=str(repo),
         capture_output=True,
         text=True,
         env=env,
+    )
+
+
+def _run_script(repo: Path, n: str, env: dict, *extra: str) -> subprocess.CompletedProcess:
+    return _run_impl(
+        TMP, _make_state_reaper(TMP), _make_session_reaper(TMP), repo, n, env, *extra
+    )
+
+
+def _make_state_reaper(tmp_base: Path) -> Path:
+    reaper = tmp_base / "private-state-reaper"
+    reaper.parent.mkdir(parents=True, exist_ok=True)
+    reaper.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"tmp_base={shlex.quote(str(tmp_base))}\n"
+        "for file in \"$@\"; do\n"
+        "  case \"$file\" in\n"
+        "    \"$tmp_base\"/swe-workbench-pr-review/*|\"$tmp_base\"/swe-workbench-address-feedback/*) ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "done\n"
+        "rm -f -- \"$@\"\n"
+    )
+    reaper.chmod(0o700)
+    return reaper
+
+
+def _make_session_reaper(
+    tmp_base: Path, swept_count: int = 0, scratch: Path | None = None
+) -> Path:
+    reaper = tmp_base / f"private-session-reaper-{swept_count}"
+    reaper.parent.mkdir(parents=True, exist_ok=True)
+    if scratch is None:
+        reaper.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf 'SWEPT_SESSION_FILES={swept_count}\\n'\n"
+        )
+    else:
+        reaper.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"scratch={shlex.quote(str(scratch))}\n"
+            "swept=0\n"
+            "shopt -s nullglob dotglob\n"
+            "for entry in \"$scratch\"/*; do\n"
+            "  rm -rf -- \"$entry\"\n"
+            "  swept=$((swept + 1))\n"
+            "done\n"
+            "printf 'SWEPT_SESSION_FILES=%s\\n' \"$swept\"\n"
+        )
+    reaper.chmod(0o700)
+    return reaper
+
+
+def _make_private_run_dir_reaper(tmp_base: Path) -> Path:
+    reaper = tmp_base / "private-run-dir-reaper"
+    reaper.parent.mkdir(parents=True, exist_ok=True)
+    reaper.write_text(
+        "#!/usr/bin/env bash\n"
+        f"source {shlex.quote(str(REAP_RUN_DIR))}\n"
+        f"swe_workbench_reap_run_dir_impl {shlex.quote(str(tmp_base))} \"$@\"\n"
+    )
+    reaper.chmod(0o700)
+    return reaper
+
+
+def _allocate_run_dir(
+    tmp_base: Path, reaper: Path, repo: Path, env: dict, *args: str
+) -> subprocess.CompletedProcess:
+    command = 'source "$1"; shift; swe_workbench_new_run_dir_impl "$@"'
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            command,
+            "test-sweep-residuals",
+            str(NEW_RUN_DIR),
+            str(tmp_base),
+            str(reaper),
+            *args,
+        ],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def _run_impl(
+    tmp_base: Path,
+    state_reaper: Path,
+    session_reaper: Path,
+    repo: Path,
+    n: str,
+    env: dict,
+    *extra: str,
+    preexec_fn: Callable[[], None] | None = None,
+) -> subprocess.CompletedProcess:
+    command = 'source "$1"; shift; swe_workbench_sweep_residuals_impl "$@"'
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            command,
+            "test-sweep-residuals",
+            str(SCRIPT),
+            str(tmp_base),
+            str(state_reaper),
+            str(session_reaper),
+            n,
+            *extra,
+        ],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+        preexec_fn=preexec_fn,
     )
 
 
@@ -110,18 +232,26 @@ def _assert_contract(
     failed: str = "0",
     retained_sf: str = "0",
     retained_artifacts: str = "0",
+    warnings: list[dict[str, str]] | None = None,
 ) -> None:
-    """Retained/failed arguments are counts checked against their result arrays."""
+    """Retained/failed arguments are counts checked against their result arrays.
+
+    Warnings make rejected control input observable even when it names no artifact.
+    """
+    expected_warnings = warnings or []
     assert result.returncode == 0, (
         f"Script must always exit 0 (rc={result.returncode})\n"
         f"stdout: {result.stdout!r}\nstderr: {result.stderr!r}"
     )
     payload = json.loads(result.stdout)
     assert payload["schema"] == "swb.sweep-residuals/1"
-    assert payload["warnings"] == []
-    expected_status = "partial" if any(
-        int(count) > 0
-        for count in (retained_wt, failed, retained_sf, retained_artifacts)
+    assert payload["warnings"] == expected_warnings
+    expected_status = "partial" if (
+        any(
+            int(count) > 0
+            for count in (retained_wt, failed, retained_sf, retained_artifacts)
+        )
+        or expected_warnings
     ) else "ok"
     assert payload["status"] == expected_status, (
         f"expected status={expected_status!r}, got {payload['status']!r}\nFull payload: {payload!r}"
@@ -372,6 +502,47 @@ class TestFailedRemovalCounted:
 # ── no residual found ─────────────────────────────────────────────────────
 
 
+def test_impl_reaps_artifacts_under_its_injected_tmp_base(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    run_dir = private_tmp / "swe-workbench-run" / f"pr-review-{n}-a1b2c3"
+    run_dir.mkdir(parents=True)
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+
+    result = _run_impl(
+        private_tmp,
+        _make_state_reaper(private_tmp),
+        _make_session_reaper(private_tmp),
+        repo,
+        n,
+        env,
+    )
+
+    _assert_contract(result, "0", "0", "0", swept_rd="1")
+    assert not run_dir.exists()
+
+
+def test_impl_includes_the_injected_session_reaper_count(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+
+    result = _run_impl(
+        private_tmp,
+        _make_state_reaper(private_tmp),
+        _make_session_reaper(private_tmp, 2),
+        repo,
+        n,
+        env,
+    )
+
+    _assert_contract(result, "0", "0", "0", swept_ssf="2")
+
+
 def test_no_residual_reports_clean(tmp_path):
     repo = _build_repo(tmp_path)
     n = _unique_n()  # nothing on disk is keyed to this N
@@ -380,6 +551,182 @@ def test_no_residual_reports_clean(tmp_path):
 
     result = _run_script(repo, n, env)
     _assert_contract(result, "0", "0", "1")
+
+
+def test_entrypoint_does_not_accept_a_tmp_root_option(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_state_file = tmp_path / "private-tmp" / "swe-workbench-pr-review" / f"{n}.json"
+    private_state_file.parent.mkdir(parents=True)
+    private_state_file.write_text("{}")
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+
+    result = _run_entrypoint(repo, n, env, "--tmp-root", str(tmp_path / "private-tmp"))
+
+    _assert_contract(result, "0", "0", "1")
+    assert private_state_file.exists()
+
+
+def test_entrypoint_ignores_tmpdir_for_cleanup(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    tmpdir_state_file = tmp_path / "tmpdir" / "swe-workbench-pr-review" / f"{n}.json"
+    tmpdir_state_file.parent.mkdir(parents=True)
+    tmpdir_state_file.write_text("{}")
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tmp_path / "tmpdir")
+
+    result = _run_entrypoint(repo, n, env)
+
+    _assert_contract(result, "0", "0", "1")
+    assert tmpdir_state_file.exists()
+
+
+def test_entrypoint_emits_partial_envelope_when_state_reaper_is_unavailable(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    isolated_script = tmp_path / "isolated" / SCRIPT.name
+    isolated_script.parent.mkdir()
+    shutil.copy(SCRIPT, isolated_script)
+    isolated_script.chmod(0o700)
+    session_reaper = isolated_script.parent / "swe-workbench-reap-session-scratch"
+    shutil.copy(ROOT / "bin" / session_reaper.name, session_reaper)
+    session_reaper.chmod(0o700)
+    repo_scope_helper = isolated_script.parent / "swe-workbench-repo-scope"
+    shutil.copy(ROOT / "bin" / repo_scope_helper.name, repo_scope_helper)
+    repo_scope_helper.chmod(0o700)
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+
+    result = subprocess.run(
+        ["bash", str(isolated_script), n],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    _assert_contract(result, "0", "0", "0", failed="1")
+    assert json.loads(result.stdout)["data"]["failed_removals"] == [
+        {
+            "path": str(isolated_script.parent / "swe-workbench-clean-state-files"),
+            "reason": "state file reaper unavailable",
+        }
+    ]
+
+
+@pytest.mark.parametrize("helper_state", ["missing", "not-executable"])
+def test_impl_fails_closed_when_repo_scope_helper_is_unavailable(tmp_path, helper_state):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    state_file = private_tmp / "swe-workbench-pr-review" / f"{n}.json"
+    state_file.parent.mkdir(parents=True)
+    state_file.write_text("{}")
+    isolated_script = tmp_path / "isolated" / SCRIPT.name
+    isolated_script.parent.mkdir()
+    shutil.copy(SCRIPT, isolated_script)
+    isolated_script.chmod(0o700)
+    helper = isolated_script.parent / "swe-workbench-repo-scope"
+    if helper_state == "not-executable":
+        shutil.copy(ROOT / "bin" / helper.name, helper)
+        helper.chmod(0o600)
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+    command = 'source "$1"; shift; swe_workbench_sweep_residuals_impl "$@"'
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            command,
+            "test-sweep-residuals",
+            str(isolated_script),
+            str(private_tmp),
+            str(_make_state_reaper(private_tmp)),
+            str(_make_session_reaper(private_tmp)),
+            n,
+        ],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    _assert_contract(result, "0", "0", "0", failed="1")
+    assert state_file.exists(), "an unavailable scope helper must prevent every deletion"
+    assert json.loads(result.stdout)["data"]["failed_removals"] == [
+        {"path": str(helper), "reason": "repository scope helper unavailable"}
+    ]
+
+
+def test_entrypoint_reports_failed_run_dir_when_packaged_reaper_is_missing(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    isolated_script = tmp_path / "isolated" / SCRIPT.name
+    isolated_script.parent.mkdir()
+    shutil.copy(SCRIPT, isolated_script)
+    isolated_script.chmod(0o700)
+    for helper_name in (
+        "swe-workbench-clean-state-files",
+        "swe-workbench-reap-session-scratch",
+        "swe-workbench-repo-scope",
+    ):
+        helper = isolated_script.parent / helper_name
+        shutil.copy(ROOT / "bin" / helper_name, helper)
+        helper.chmod(0o700)
+    run_dir = Path("/tmp") / "swe-workbench-run" / f"pr-review-{n}-a1b2c3"
+    run_dir.mkdir(parents=True)
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+
+    try:
+        result = subprocess.run(
+            ["bash", str(isolated_script), n],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        _assert_contract(result, "0", "0", "0", failed="1")
+        assert run_dir.exists(), "a missing packaged reaper must not delete the run dir"
+        assert json.loads(result.stdout)["data"]["failed_removals"] == [
+            {"path": str(run_dir.resolve()), "reason": "run dir removal failed"}
+        ]
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def test_sourced_impl_help_reads_the_script_header(tmp_path):
+    repo = _build_repo(tmp_path)
+    private_tmp = tmp_path / "private-tmp"
+    env = _rimba_absent_env(tmp_path / "fake_home")
+    (tmp_path / "fake_home").mkdir(exist_ok=True)
+    command = 'source "$1"; shift; swe_workbench_sweep_residuals_impl "$@"'
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            command,
+            "test-sweep-residuals",
+            str(SCRIPT),
+            str(private_tmp),
+            str(_make_state_reaper(private_tmp)),
+            str(_make_session_reaper(private_tmp)),
+            "--help",
+        ],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Usage: swe-workbench-sweep-residuals" in result.stdout
 
 
 # ── bad argument → clean contract, exit 0 ────────────────────────────────
@@ -538,6 +885,21 @@ FAKE_SS_PROJECT = "pytest-sweep-residuals-scratch-fixture"
 FAKE_SS_SESSION_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_tmp_artifacts(tmp_path, monkeypatch):
+    tmp_base = tmp_path / "sweep-tmp"
+    tmp_base.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "TMP", tmp_base)
+    monkeypatch.setattr(
+        sys.modules[__name__], "PR_REVIEW_DIR", tmp_base / "swe-workbench-pr-review"
+    )
+    monkeypatch.setattr(
+        sys.modules[__name__], "ADDR_FEEDBACK_DIR", tmp_base / "swe-workbench-address-feedback"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "RUN_ROOT", tmp_base / "swe-workbench-run")
+    monkeypatch.setattr(sys.modules[__name__], "UID_ROOT", tmp_base / f"claude-{os.getuid()}")
+
+
 class TestSessionScratchpadReap:
     def test_session_scratchpad_contents_reaped_directory_preserved(self, tmp_path):
         repo = _build_repo(tmp_path)
@@ -551,7 +913,14 @@ class TestSessionScratchpadReap:
             env = _rimba_absent_env(tmp_path / "fake_home")
             (tmp_path / "fake_home").mkdir(exist_ok=True)
             env["CLAUDE_CODE_SESSION_ID"] = FAKE_SS_SESSION_ID
-            result = _run_script(repo, n, env)
+            result = _run_impl(
+                TMP,
+                _make_state_reaper(TMP),
+                _make_session_reaper(TMP, scratch=scratch),
+                repo,
+                n,
+                env,
+            )
 
             _assert_contract(result, "0", "0", "0", swept_ssf="2")
             assert scratch.exists(), "the scratchpad directory itself must survive"
@@ -580,6 +949,10 @@ class TestSessionScratchpadReap:
 # glob happens to also match review-<mode>-<N>-??????).
 
 SPECIALIST_MODES = ["security", "accessibility", "dependency", "performance", "tests", "ux"]
+INVALID_REPO_WARNING = {
+    "code": "invalid_repo_scope",
+    "message": "explicit --repo is invalid; cleanup skipped",
+}
 
 
 class TestSpecialistStateFileReap:
@@ -996,20 +1369,15 @@ class TestRepoScopedRunDirSweep:
         )
         n = _unique_n()
         env = _scoped_env(tmp_path)
-        allocated = subprocess.run(
-            [
-                "bash",
-                str(NEW_RUN_DIR),
-                "pr-followup",
-                n,
-                "--repo",
-                "octocat/widgets",
-            ],
-            cwd=str(allocator_repo),
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
+        allocated = _allocate_run_dir(
+            TMP,
+            _make_private_run_dir_reaper(TMP),
+            allocator_repo,
+            env,
+            "pr-followup",
+            n,
+            "--repo",
+            "octocat/widgets",
         )
         assert allocated.returncode == 0, allocated.stderr
         run_dir = Path(allocated.stdout.strip())
@@ -1315,8 +1683,15 @@ class TestInvalidRepoFailsClosed:
             result = _run_script(repo, n, _scoped_env(tmp_path), "--repo", "bogus")
             assert result.returncode == 0
             _assert_contract(
-                result, "0", "0", "0", retained_sf="1", retained_artifacts="2"
+                result,
+                "0",
+                "0",
+                "0",
+                retained_sf="1",
+                retained_artifacts="2",
+                warnings=[INVALID_REPO_WARNING],
             )
+            assert json.loads(result.stdout)["warnings"] == [INVALID_REPO_WARNING]
             assert f.exists(), "invalid --repo must retain legacy state files"
             assert run_dir.exists(), "invalid --repo must not glob run dirs"
             assert diff_file.exists(), "invalid --repo must retain root reviewer diffs"
@@ -1330,6 +1705,115 @@ class TestInvalidRepoFailsClosed:
             f.unlink(missing_ok=True)
             shutil.rmtree(run_dir, ignore_errors=True)
             diff_file.unlink(missing_ok=True)
+
+
+def test_invalid_repo_without_artifacts_reports_partial_envelope(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    env = _scoped_env(tmp_path)
+
+    result = _run_impl(
+        private_tmp,
+        _make_state_reaper(private_tmp),
+        _make_session_reaper(private_tmp),
+        repo,
+        n,
+        env,
+        "--repo",
+        "bogus",
+    )
+
+    _assert_contract(result, "0", "0", "0", warnings=[INVALID_REPO_WARNING])
+
+
+def test_uncreated_private_state_roots_do_not_make_the_sweep_partial(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    env = _scoped_env(tmp_path)
+
+    result = _run_impl(
+        private_tmp,
+        _make_state_reaper(private_tmp),
+        _make_session_reaper(private_tmp),
+        repo,
+        n,
+        env,
+    )
+
+    _assert_contract(result, "0", "0", "1")
+    assert not (private_tmp / "swe-workbench-pr-review").exists()
+    assert not (private_tmp / "swe-workbench-address-feedback").exists()
+
+
+@pytest.mark.parametrize("root_name", ["swe-workbench-pr-review", "swe-workbench-address-feedback"])
+def test_impl_rejects_symlinked_state_roots_without_following_them(tmp_path, root_name):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    private_tmp.mkdir()
+    foreign_root = tmp_path / "foreign-state"
+    foreign_root.mkdir()
+    foreign_file = foreign_root / f"{n}.json"
+    foreign_file.write_text("{}")
+    state_root = private_tmp / root_name
+    state_root.symlink_to(foreign_root, target_is_directory=True)
+    env = _scoped_env(tmp_path)
+
+    result = _run_impl(
+        private_tmp,
+        _make_state_reaper(private_tmp),
+        _make_session_reaper(private_tmp),
+        repo,
+        n,
+        env,
+    )
+
+    _assert_contract(result, "0", "0", "0", retained_sf="1")
+    assert foreign_file.exists(), "a symlinked state root must never be traversed"
+    assert json.loads(result.stdout)["data"]["retained_state_files"] == [
+        {"path": str(state_root), "reason": "state root is a symlink"}
+    ]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires root to create a foreign-owned root")
+def test_impl_rejects_foreign_owned_state_root(tmp_path):
+    repo = _build_repo(tmp_path)
+    n = _unique_n()
+    private_tmp = tmp_path / "private-tmp"
+    private_tmp.mkdir()
+    state_root = private_tmp / "swe-workbench-pr-review"
+    state_root.mkdir()
+    foreign_file = state_root / f"{n}.json"
+    foreign_file.write_text("{}")
+    account = pwd.getpwnam("nobody")
+    env = _scoped_env(tmp_path)
+    state_reaper = _make_state_reaper(private_tmp)
+    session_reaper = _make_session_reaper(private_tmp)
+
+    for path in (tmp_path, private_tmp, repo, tmp_path / "fake_home", state_reaper, session_reaper):
+        path.chmod(0o755)
+
+    def drop_privileges() -> None:
+        os.setgid(account.pw_gid)
+        os.setuid(account.pw_uid)
+
+    result = _run_impl(
+        private_tmp,
+        state_reaper,
+        session_reaper,
+        repo,
+        n,
+        env,
+        preexec_fn=drop_privileges,
+    )
+
+    _assert_contract(result, "0", "0", "0", retained_sf="1")
+    assert foreign_file.exists(), "a foreign-owned state root must not be enumerated"
+    assert json.loads(result.stdout)["data"]["retained_state_files"] == [
+        {"path": str(state_root), "reason": "state root is not owned by current user"}
+    ]
 
 
 def test_protected_leased_worktree_is_retained_while_safe_residual_is_removed(tmp_path):

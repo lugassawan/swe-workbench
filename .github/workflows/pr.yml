@@ -192,7 +192,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gh-min" --strip-components=1
           echo "SWB_GH_MIN_BIN=$RUNNER_TEMP/gh-min/bin/gh" >> "$GITHUB_ENV"
       # The REQUIRE flags make a missing gh a failure, not a skip, so the leg cannot vanish.
-      - run: pytest tests/ -v
+      # Bound parallelism and keep each file on one worker, preserving module fixtures.
+      - run: pytest tests/ -v -n 3 --dist loadfile
         env:
           SWB_REQUIRE_GH_COMPAT: '1'
           SWB_REQUIRE_GH_MIN: ${{ runner.os == 'Linux' && runner.arch == 'X64' && '1' || '0' }}
