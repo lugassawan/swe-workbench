@@ -44,3 +44,49 @@ def test_bump_stack_orders_read_only_planning_before_mutation():
     execution = text.index("## Approved execution")
     assert planning < approval < execution
     assert text.index("swe-workbench:workflow-development") > approval
+
+
+def test_dependency_upgrade_skill_is_earned_orchestrator():
+    text = DEPENDENCY_SKILL.read_text(encoding="utf-8")
+    fm = validate.parse_frontmatter(DEPENDENCY_SKILL, text=text)
+    assert fm is not None and fm.get("orchestrator") == "true"
+    assert len(text.splitlines()) <= 300
+
+
+def test_stack_planning_stages_are_ordered():
+    text = DEPENDENCY_SKILL.read_text(encoding="utf-8")
+    inventory = text.index("### Stack Stage 1 — Read-only inventory and targets")
+    evidence = text.index("### Stack Stage 2 — Evidence and global DAG")
+    approval = text.index("### Stack Stage 3 — Whole-plan approval")
+    execution = text.index("### Stack Stage 4 — Approved hop execution")
+    assert inventory < evidence < approval < execution
+
+
+def test_stack_mode_pins_high_risk_invariants():
+    text = DEPENDENCY_SKILL.read_text(encoding="utf-8")
+    for phrase in (
+        "commands proven not to write caches",
+        "module-qualified target overrides",
+        "stable/LTS",
+        "official release notes or migration guides",
+        "unknown compatibility edge blocks approval",
+        "composite hop",
+        "green baseline",
+        "full detected build, test, typecheck, and lint suite",
+        "revertible commit range",
+        "pin the last-good versions and file an issue",
+    ):
+        assert phrase in text
+
+
+def test_stack_mode_names_supported_repository_markers():
+    text = DEPENDENCY_SKILL.read_text(encoding="utf-8")
+    for marker in (
+        "package.json",
+        "pom.xml",
+        "build.gradle",
+        "pyproject.toml",
+        "Cargo.toml",
+        "go.work",
+    ):
+        assert marker in text

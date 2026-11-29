@@ -2,3 +2,6 @@ Upgrade our dependencies and open a PR
 Dependabot opened a bunch of PRs — how do I triage and merge them safely?
 Bump this package to the latest major and fix whatever breaks
 Dependabot flagged a CVE in our deps — triage and bump the affected package
+Plan a Java, Gradle, and Spring Boot upgrade with cited compatibility and green hops
+Coordinate Node, Python, Rust, and Go runtime or build-tool upgrades in a mixed monorepo
+Inventory module versions, build a compatibility DAG, then safely upgrade this stack hop by hop
