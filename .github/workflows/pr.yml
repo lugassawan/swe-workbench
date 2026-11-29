@@ -198,10 +198,11 @@ jobs:
       # Under -n 3 contention on 3-4 vCPU runners those budgets fire on perfectly healthy
       # commands — both CI OSes failed with spurious "could not be checked in time"
       # blocks and 30s driver timeouts while every logic test passed. The two
-      # wall-clock-sensitive files therefore run serially, uncontended, and only the
-      # remaining files parallelize (-n 3, one file per worker, module fixtures intact).
-      - name: Pytest (timing-sensitive, serial)
-        run: pytest tests/test_hooks.py tests/test_pi_extension.py -v
+      # wall-clock-sensitive files therefore run apart from the rest, one worker each
+      # (-n 2), so neither shares a runner with more than the other; only the remaining
+      # files run under -n 3. Both legs keep one file per worker, module fixtures intact.
+      - name: Pytest (timing-sensitive, one worker per file)
+        run: pytest tests/test_hooks.py tests/test_pi_extension.py -v -n 2 --dist loadfile
         env:
           SWB_REQUIRE_GH_COMPAT: '1'
           SWB_REQUIRE_GH_MIN: ${{ runner.os == 'Linux' && runner.arch == 'X64' && '1' || '0' }}
