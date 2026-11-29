@@ -100,3 +100,20 @@ def test_workflow_grill_lists_bump_stack():
 
 def test_pi_plan_mode_docs_list_bump_stack():
     assert "`bump-stack`" in PI_PLAN_MODE.read_text(encoding="utf-8")
+
+
+def test_bump_stack_is_in_public_command_docs():
+    catalog = DOCS_CATALOG.read_text(encoding="utf-8")
+    readme = README.read_text(encoding="utf-8")
+    assert "| `/swe-workbench:bump-stack" in catalog
+    commands_line = next(
+        line for line in readme.splitlines() if line.strip().startswith("- **Commands**")
+    )
+    assert "/swe-workbench:bump-stack" in commands_line
+
+
+def test_workflow_catalogs_describe_coordinated_stack_mode():
+    for path in (DOCS_CATALOG, AGENT_WORKFLOWS):
+        text = path.read_text(encoding="utf-8")
+        assert "compatibility DAG" in text
+        assert "/swe-workbench:bump-stack" in text
