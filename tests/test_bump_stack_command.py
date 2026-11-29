@@ -18,7 +18,9 @@ def test_bump_stack_command_contract():
     text = BUMP_STACK_CMD.read_text(encoding="utf-8")
     fm = validate.parse_frontmatter(BUMP_STACK_CMD, text=text)
     assert fm is not None
-    assert fm["argument-hint"] == "<component [version], ...> [--grill | --standard]"
+    assert fm["argument-hint"].strip('"') == "<component [version], ...> [--grill | --standard]"
+    assert 'description: "' in text
+    assert 'argument-hint: "' in text
     assert text.count("<!-- swb-phase: plan -->") == 1
     assert "`swe-workbench:workflow-dependency-upgrade`" in text
 
@@ -35,6 +37,21 @@ def test_bump_stack_target_selectors_are_unambiguous():
     text = BUMP_STACK_CMD.read_text(encoding="utf-8")
     assert "[module] component version" in text
     assert "module-qualified target overrides" in text
+    assert "leaves a target whose first token is not a version" in text
+
+
+def test_bump_stack_read_only_boundary_forbids_all_preapproval_mutation():
+    text = BUMP_STACK_CMD.read_text(encoding="utf-8")
+    read_only = text.split("## Read-only planning", 1)[1].split(
+        "## Whole-plan approval", 1
+    )[0]
+    for prohibited_action in (
+        "creating a worktree",
+        "installing dependencies",
+        "regenerating lockfiles",
+        "editing files",
+    ):
+        assert prohibited_action in read_only
 
 
 def test_bump_stack_orders_read_only_planning_before_mutation():
@@ -77,6 +94,16 @@ def test_stack_mode_pins_high_risk_invariants():
         "pin the last-good versions and file an issue",
     ):
         assert phrase in text
+
+
+def test_stack_hop_safety_rules_are_ordered():
+    text = DEPENDENCY_SKILL.read_text(encoding="utf-8")
+    stage = text.split("### Stack Stage 4 — Approved hop execution", 1)[1]
+    baseline = stage.index("Establish a green baseline")
+    execute = stage.index("Execute frozen DAG-ready hops sequentially")
+    verify = stage.index("After every hop")
+    recovery = stage.index("A red hop stops the run")
+    assert baseline < execute < verify < recovery
 
 
 def test_stack_mode_names_supported_repository_markers():

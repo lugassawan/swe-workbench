@@ -1,6 +1,6 @@
 ---
-description: Plan and execute a coordinated runtime, build-tool, framework, or dependency-stack upgrade
-argument-hint: <component [version], ...> [--grill | --standard]
+description: "Plan and execute a coordinated runtime, build-tool, framework, or dependency-stack upgrade"
+argument-hint: "<component [version], ...> [--grill | --standard]"
 ---
 
 <!-- swb-phase: plan -->
@@ -11,7 +11,7 @@ If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context`
 
 ## Mode and target normalization
 
-- Explicit standard signals are `--standard`, "standard", or "quick"; strip the signal and set `MODE=standard`.
+- `--standard` is always an explicit standard signal. Treat bare "standard" or "quick" as a standard signal only when stripping it leaves a target whose first token is not a version; otherwise retain it as a component name. Set `MODE=standard` only when a signal is recognized.
 - Explicit grill signals are `--grill`, "grill me", or "grill-me mode"; strip the signal and set `MODE=grill`.
 - With no explicit mode signal, set `MODE=grill`. Coordinated upgrades default to requirements interrogation; do not ask a mode question.
 - A target is `<component> [version]`. An omitted version requests a stable/LTS proposal for confirmation.
