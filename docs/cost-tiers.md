@@ -161,7 +161,7 @@ like `google`/`antigravity` below — pinned table ≡ clamp, no bias.
 bias: each cell emits the nearest *real* rung, exactly the SDK clamp's own resolution — zero
 nominal-vs-effective divergence, pinned table ≡ clamp per cell. Provider provenance
 (`antigravity` backed by `google.json`, no independent catalog of its own), `google-vertex` scope,
-the id-selection rule, and the load-bearing `>=1.5.0 <2` peer floor are recorded once in
+the id-selection rule, and the load-bearing `>=1.7.0 <2` peer floor are recorded once in
 `docs/task-dispatch.md`'s google ruling.
 
 **Fallback.** For any provider outside the five above, an unrecognized/missing `model:` tier, an

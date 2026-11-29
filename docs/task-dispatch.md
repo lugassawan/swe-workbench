@@ -117,7 +117,7 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   Antigravity logins upstream in 0.71.0 — no `google-antigravity` on supported pins;
   `google-vertex` out of scope until a real Vertex-parent dispatch). Ids: newest numeric id in
   the repo pin (kept aligned with the runtime host), never `-latest`. The package's current peer
-  floor is `>=1.5.0 <2` (`package.json`'s `peerDependencies`) — the pin this file group's catalog
+  floor is `>=1.7.0 <2` (`package.json`'s `peerDependencies`) — the pin this file group's catalog
   ratchet goldens (below) were captured against; an earlier `>=0.86.1` floor was separately
   load-bearing for enabling `gemini-3.8-flash` while that id was still unreleased upstream.
   Distinct model per tier → tables emit the nearest *real* rung, ≡ the SDK clamp's resolution;
