@@ -3017,7 +3017,7 @@ _COMMANDS_DIR = Path(__file__).parent.parent / "commands"
 
 _E3_COMMANDS = [
     "implement", "debug", "design", "refactor", "test",
-    "migrate", "extend", "architect", "document",
+    "migrate", "extend", "architect", "document", "bump-stack",
 ]
 
 
