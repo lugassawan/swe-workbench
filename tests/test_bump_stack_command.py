@@ -48,6 +48,7 @@ def test_bump_stack_read_only_boundary_forbids_all_preapproval_mutation():
     for prohibited_action in (
         "creating a worktree",
         "installing dependencies",
+        "writing caches",
         "regenerating lockfiles",
         "editing files",
     ):
