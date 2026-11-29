@@ -1147,9 +1147,9 @@ _credit_names=()
 _credit_ctx=()
 # CHECK_RESET records emitted with credits; a mutation after one emits POST_MUTATION.
 _credited_resets=0
-# Set while a reset verdict walks submodules, once it has told the hook so (a later USR2); the
-# hook is told the walk ended by URG, so a timeout can name the submodules only while one runs.
-_walk_signalled=0
+# Set while a reset verdict walks submodules, once it has noted that on fd 7; it notes the walk's
+# end too, so a timeout can name the submodules only while one runs.
+_walk_noted=0
 
 # A segment that is exactly `git [ctx] branch [-q] <name> [HEAD]`, `git [ctx] switch [-q] -c
 # <name> [HEAD]` or `git [ctx] checkout [-q] -b <name> [HEAD]`, at the top level and
@@ -1978,11 +1978,10 @@ _submodule_verdict() {
   # an unpopulated submodule holds nothing the reset could discard
   [[ -e "$_dir/.git" || -L "$_dir/.git" ]] || return 0
   (( _depth <= 8 )) || _reset_block "on protected branch '$_branch' cannot be checked: submodules are nested too deeply"
-  # told just before the walk's first git call, so at least one git call runs before the end
-  # signal and the two never arrive together, where their delivery order is the platform's
-  if (( ! _walk_signalled )); then
-    _walk_signalled=1
-    kill -USR2 $$ 2>/dev/null || true
+  # noted before the walk's first git call, so a hang anywhere inside it names the submodules
+  if (( ! _walk_noted )); then
+    _walk_noted=1
+    echo walk >&7
   fi
   printf -v _q '%q' "$_dir"
   _what="uncommitted changes in submodule '$_label' (run \`git -C $_q status\` first; stat-only differences also count)"
@@ -2094,11 +2093,11 @@ _reset_verdict() {
   # a recursed reset also resets every populated submodule to the commit the target records
   if (( _recurse )); then
     _v=$(_rgit rev-parse --verify -q 'HEAD^{commit}') || _reset_block "$_unresolved"
-    _walk_signalled=0
+    _walk_noted=0
     _submodules_verdict "$_top" "$_sha" "$_v" "" 1
-    if (( _walk_signalled )); then
-      _walk_signalled=0
-      kill -URG $$ 2>/dev/null || true
+    if (( _walk_noted )); then
+      _walk_noted=0
+      echo judge >&7
     fi
   fi
 
@@ -2133,7 +2132,7 @@ _reset_verdict() {
 # The scan reads only text and runs to completion first; the verdicts, which read the repository,
 # then judge its records in order. The scanner ends with DONE; a missing sentinel means it died
 # mid-scan, which must not read as "clean". Runs as a background job: exit 0 allows, 2 blocks.
-# USR2 tells the hook the scan is done, so a timeout can say which half ran out of time.
+# It notes on fd 7 that the scan is done, so a timeout can say which half ran out of time.
 _scan_and_judge() {
   local -a _records=()
   local _line _policy _reason _rseq _rsub _rdyn _rtarget _rcred _rctx _i _last_post=-1
@@ -2144,7 +2143,7 @@ _scan_and_judge() {
     _text_mentions_reset=1
   fi
   while IFS= read -r _line; do _records+=("$_line"); done < <(scan_git_text "$_bj" "$(( _oversize ? MAX_GIT_SCAN_DEPTH : 0 ))"; printf 'DONE\n')
-  kill -USR2 $$
+  echo judge >&7
   if (( ! ${#_records[@]} )) || [[ "${_records[${#_records[@]} - 1]}" != DONE ]]; then
     echo 'BLOCKED: git command scan did not complete (internal error)' >&2
     exit 2
@@ -2224,14 +2223,17 @@ if [[ "${SWE_WORKBENCH_GUARD_GIT_BUDGET-}" =~ ^([0-9]+)(\.[0-9]+)?$ ]]; then
 fi
 _vpid=""
 _wpid=""
-# The first USR2 says the scan is done; each later one, that a reset verdict started walking
-# submodules, and URG that the walk ended
-_scanned=0
-_in_walk=0
-_timed_out=0
-trap '_timed_out=1; kill -TERM -"$_vpid" 2>/dev/null; kill -KILL -"$_vpid" 2>/dev/null' USR1
-trap 'if (( _scanned )); then _in_walk=1; else _scanned=1; fi' USR2
-trap '_in_walk=0' URG
+# The job notes how far it got on fd 7 ("judge" once the scan is done, "walk" while a reset
+# verdict walks submodules) and a timeout reads it back on fd 8. It must not signal the hook to
+# say so: bash 5.2 can lose a child's exit when a trapped signal interrupts `wait`, and a healthy
+# command then blocks once the budget runs out. Without a temp file only that detail is lost.
+if _progress=$(mktemp "${TMPDIR:-/tmp}/swb-guard.XXXXXX" 2>/dev/null); then
+  exec 7>"$_progress" 8<"$_progress"
+  rm -f "$_progress"
+else
+  exec 7>/dev/null 8</dev/null
+fi
+trap 'kill -TERM -"$_vpid" 2>/dev/null; kill -KILL -"$_vpid" 2>/dev/null' USR1
 # the job and the watchdog sit in their own process groups, so a caller killing the hook would
 # leave them running
 trap 'kill -KILL -- -"$_vpid" -"$_wpid" 2>/dev/null; exit 2' TERM INT HUP
@@ -2241,36 +2243,32 @@ _scan_and_judge </dev/null 2>&9 &
 _vpid=$!
 ( sleep "$_budget"; kill -USR1 $$ ) </dev/null >/dev/null 2>&1 &
 _wpid=$!
-# A trapped signal interrupts the wait. After USR2 or URG the job is still running, so wait again; after
-# USR1 it was killed in the trap, so its status is neither 0 nor 2. A job that is already reaped
-# makes wait return 127, which ends the loop.
+# Only the watchdog's USR1 interrupts this wait. Its trap has killed the job by then, so the
+# status is neither 0 nor 2.
 _vrc=0
 wait "$_vpid" || _vrc=$?
-while (( _vrc > 128 && _scanned && ! _timed_out )); do
-  _vrc=0
-  wait "$_vpid" || _vrc=$?
-done
-trap '' USR1 USR2 URG
+trap '' USR1
 trap - TERM INT HUP
 kill -TERM -"$_wpid" 2>/dev/null
 wait "$_wpid" 2>/dev/null
 wait "$_vpid" 2>/dev/null
 set +m
-exec 2>&9 9>&-
+exec 2>&9 9>&- 7>&-
 case "$_vrc" in
   0) ;;
   2) exit 2 ;;
   *)
-    if (( _in_walk )); then
-      echo 'BLOCKED: git reset --hard with submodule recursion could not be checked in time (too many submodules to judge within the budget, or a submodule config may be hanging git); check them yourself (`git submodule foreach --recursive git status`), then reset with --no-recurse-submodules' >&2
-    elif (( _scanned )); then
-      echo 'BLOCKED: git command could not be checked in time (a repository config may be hanging git)' >&2
-    else
-      echo 'BLOCKED: git command scan did not finish in time (the command is too long to check; split it into smaller commands)' >&2
-    fi
+    _phase=""
+    while read -r _line <&8; do _phase=$_line; done
+    case "$_phase" in
+      walk) echo 'BLOCKED: git reset --hard with submodule recursion could not be checked in time (too many submodules to judge within the budget, or a submodule config may be hanging git); check them yourself (`git submodule foreach --recursive git status`), then reset with --no-recurse-submodules' >&2 ;;
+      judge) echo 'BLOCKED: git command could not be checked in time (a repository config may be hanging git)' >&2 ;;
+      *) echo 'BLOCKED: git command scan did not finish in time (the command is too long to check; split it into smaller commands)' >&2 ;;
+    esac
     exit 2
     ;;
 esac
+exec 8<&-
 
 # Nested non-interactive `pi` session — subagent recursion guard. Segment-scoped:
 # a `pi` command token and a -p/--print flag must appear in the SAME segment, so everyday

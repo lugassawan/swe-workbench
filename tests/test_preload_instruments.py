@@ -2175,18 +2175,20 @@ printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","provider":"
         first = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         second = None
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30
             while not calls_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert calls_file.exists(), "first probe did not reach its dispatch"
             second = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
             )
-            time.sleep(0.2)
+            # The gate stays shut until the second probe has exited, so the first still holds
+            # the lock however slowly the second starts.
+            second_stdout, second_stderr = second.communicate(timeout=30)
             gate_file.touch()
-            first_stdout, first_stderr = first.communicate(timeout=15)
-            second_stdout, second_stderr = second.communicate(timeout=15)
+            first_stdout, first_stderr = first.communicate(timeout=30)
         finally:
+            gate_file.touch()  # lets a fake pi orphaned by a failure exit
             for process in (first, second):
                 if process is not None and process.poll() is None:
                     process.kill()

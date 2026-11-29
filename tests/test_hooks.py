@@ -3025,6 +3025,29 @@ class TestGitWatchdog:
         assert result.stderr == ""
         assert elapsed < 2.5, f"took {elapsed:.2f}s"
 
+    @pytest.mark.parametrize(
+        "cmd", ["git push --force origin feature/x", "git reset --hard --recurse-submodules"]
+    )
+    def test_only_a_timeout_signals_the_waiting_hook(self, guard_script, super_repo, tmp_path, cmd):
+        # bash 5.2 can lose a child's exit when a trapped signal interrupts `wait`, which blocks a
+        # healthy command once the budget runs out. The race is rare, so pin its precondition: a
+        # run that finishes in time sends no signal to a single process, only to its own job groups.
+        kill_log = tmp_path / "kills"
+        shim = tmp_path / "log_kills.sh"
+        shim.write_text('kill() { printf \'%s\\n\' "$*" >> "$SWB_TEST_KILL_LOG"; builtin kill "$@"; }\n')
+
+        result = run_guard(
+            guard_script,
+            cmd,
+            cwd=str(super_repo()),
+            env={"BASH_ENV": str(shim), "SWB_TEST_KILL_LOG": str(kill_log)},
+        )
+
+        _allowed(result)
+        calls = kill_log.read_text().splitlines()
+        assert calls, "the shim saw no kill call, so it proves nothing"
+        assert [call for call in calls if not call.split()[-1].startswith("-")] == []
+
 
 # ──────────────────────────────────────────────
 # nested non-interactive `pi` session — bash escape hatch around the

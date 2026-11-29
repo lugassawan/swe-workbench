@@ -38,79 +38,131 @@
 # Call form:
 #   swe-workbench-reap-run-dir <run-dir> 2>/dev/null
 
-set -euo pipefail
-
-if [ $# -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
-  awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"
-  exit 0
-fi
-
-reject() {
+swe_workbench_reap_run_dir_reject() {
   printf 'reap-run-dir: %s\n' "$*" >&2
-  exit 1
+  return 1
 }
 
-TARGET="${1:-}"
+swe_workbench_reap_run_dir_impl() (
+  set -euo pipefail
 
-[ -n "$TARGET" ] || reject "path argument is required"
+  local tmp_base="${1:-}"
+  shift || {
+    swe_workbench_reap_run_dir_reject 'internal tmp base is required'
+    return 1
+  }
 
-case "$TARGET" in
-  /*) ;;
-  *) reject "path must be absolute: $TARGET" ;;
-esac
+  if [ -z "$tmp_base" ]; then
+    swe_workbench_reap_run_dir_reject 'internal tmp base is required'
+    return 1
+  fi
+  case "$tmp_base" in
+    /*) ;;
+    *)
+      swe_workbench_reap_run_dir_reject "internal tmp base must be absolute: $tmp_base"
+      return 1
+      ;;
+  esac
 
-if printf '%s' "$TARGET" | grep -qE '(^|/)\.\.(\/|$)'; then
-  reject "path contains '..' traversal: $TARGET"
-fi
+  if [ $# -eq 1 ] && { [ "$1" = '--help' ] || [ "$1" = '-h' ]; }; then
+    awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"
+    return 0
+  fi
 
-# Strip trailing slash before any comparison — this is what keeps the shared
-# parent itself from matching a naive prefix check.
-TARGET="${TARGET%/}"
+  if [ $# -ne 1 ]; then
+    swe_workbench_reap_run_dir_reject 'exactly one path argument is required'
+    return 1
+  fi
 
-[ -n "$TARGET" ] || reject "path must be absolute: $TARGET"
+  local target="${1:-}"
+  if [ -z "$target" ]; then
+    swe_workbench_reap_run_dir_reject 'path argument is required'
+    return 1
+  fi
 
-# Resolve /tmp -> /private/tmp on macOS once, for the run-dir root.
-CANON_TMP=$(cd /tmp 2>/dev/null && pwd -P) || CANON_TMP="/tmp"
-RUN_ROOT="${CANON_TMP}/swe-workbench-run"
-RAW_RUN_ROOT="/tmp/swe-workbench-run"
+  case "$target" in
+    /*) ;;
+    *)
+      swe_workbench_reap_run_dir_reject "path must be absolute: $target"
+      return 1
+      ;;
+  esac
 
-# Canonicalize the parent directory (the target itself may not exist).
-parent="$(dirname "$TARGET")"
-base="$(basename "$TARGET")"
-canon_parent=$(cd "$parent" 2>/dev/null && pwd -P) || canon_parent="$parent"
-canon_target="${canon_parent}/${base}"
+  if printf '%s' "$target" | grep -qE '(^|/)\.\.(\/|$)'; then
+    swe_workbench_reap_run_dir_reject "path contains '..' traversal: $target"
+    return 1
+  fi
 
-# Accepts either the canonicalized root or its raw /tmp spelling. The raw
-# fallback matters when the root itself has never been created: `cd` into a
-# missing parent fails, so canon_parent above falls back to the raw,
-# uncanonicalized $parent — comparing that against a canonicalized-only
-# RUN_ROOT would reject an otherwise-valid absent target on macOS, where
-# /tmp is a symlink to /private/tmp (breaks the idempotent-absent contract).
-is_run_root() {
-  [ "$1" = "$RUN_ROOT" ] || [ "$1" = "$RAW_RUN_ROOT" ]
+  # Strip trailing slash before any comparison — this is what keeps the shared
+  # parent itself from matching a naive prefix check.
+  target="${target%/}"
+
+  if [ -z "$target" ]; then
+    swe_workbench_reap_run_dir_reject "path must be absolute: $target"
+    return 1
+  fi
+
+  local canon_tmp
+  canon_tmp=$(cd "$tmp_base" 2>/dev/null && pwd -P) || canon_tmp="$tmp_base"
+  local run_root="${canon_tmp}/swe-workbench-run"
+  local raw_run_root="${tmp_base}/swe-workbench-run"
+
+  # Canonicalize the parent directory (the target itself may not exist).
+  local parent base canon_parent canon_target
+  parent="$(dirname "$target")"
+  base="$(basename "$target")"
+  canon_parent=$(cd "$parent" 2>/dev/null && pwd -P) || canon_parent="$parent"
+  canon_target="${canon_parent}/${base}"
+
+  if [ "$canon_target" = "$run_root" ] || [ "$canon_target" = "$raw_run_root" ]; then
+    swe_workbench_reap_run_dir_reject "refusing to remove the run-dir root itself: $target"
+    return 1
+  fi
+
+  if [ "$canon_parent" != "$run_root" ] && [ "$canon_parent" != "$raw_run_root" ]; then
+    swe_workbench_reap_run_dir_reject "path is not exactly one level under $run_root: $target"
+    return 1
+  fi
+
+  if ! printf '%s' "$base" | grep -qE '^(pr-review|pr-followup|address-feedback|review-[a-z][a-z-]*|extend|capture|audit-emit|hotfix)(-[A-Za-z0-9._-]+)?-[0-9]+-[A-Za-z0-9]{6}$'; then
+    swe_workbench_reap_run_dir_reject "basename does not match the run-dir name shape: $base"
+    return 1
+  fi
+
+  # Absent path (including no dangling symlink at that name): idempotent no-op.
+  # Checked via -L first since -e follows symlinks and would report a dangling
+  # symlink as absent, letting it escape the rejection below.
+  if [ ! -e "$canon_target" ] && [ ! -L "$canon_target" ]; then
+    return 0
+  fi
+
+  if [ -L "$canon_target" ]; then
+    swe_workbench_reap_run_dir_reject "path is a symlink: $target"
+    return 1
+  fi
+
+  if [ ! -d "$canon_target" ]; then
+    swe_workbench_reap_run_dir_reject "path is not a directory: $target"
+    return 1
+  fi
+
+  if [ ! -O "$canon_target" ]; then
+    swe_workbench_reap_run_dir_reject "path is not owned by the current user: $target"
+    return 1
+  fi
+
+  if [ -e "$canon_target/.git" ]; then
+    swe_workbench_reap_run_dir_reject 'refusing to remove a directory containing .git'
+    return 1
+  fi
+
+  rm -rf -- "$canon_target"
+)
+
+swe_workbench_reap_run_dir_main() {
+  swe_workbench_reap_run_dir_impl /tmp "$@"
 }
 
-is_run_root "$canon_target" && reject "refusing to remove the run-dir root itself: $TARGET"
-
-is_run_root "$canon_parent" || reject "path is not exactly one level under $RUN_ROOT: $TARGET"
-
-if ! printf '%s' "$base" | grep -qE '^(pr-review|pr-followup|address-feedback|review-[a-z][a-z-]*|extend|capture|audit-emit|hotfix)(-[A-Za-z0-9._-]+)?-[0-9]+-[A-Za-z0-9]{6}$'; then
-  reject "basename does not match the run-dir name shape: $base"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  swe_workbench_reap_run_dir_main "$@"
 fi
-
-# Absent path (including no dangling symlink at that name): idempotent no-op.
-# Checked via -L first since -e follows symlinks and would report a dangling
-# symlink as absent, letting it escape the rejection below.
-if [ ! -e "$canon_target" ] && [ ! -L "$canon_target" ]; then
-  exit 0
-fi
-
-[ -L "$canon_target" ] && reject "path is a symlink: $TARGET"
-
-[ -d "$canon_target" ] || reject "path is not a directory: $TARGET"
-
-[ -O "$canon_target" ] || reject "path is not owned by the current user: $TARGET"
-
-[ -e "$canon_target/.git" ] && reject "refusing to remove a directory containing .git: $TARGET"
-
-rm -rf -- "$canon_target"

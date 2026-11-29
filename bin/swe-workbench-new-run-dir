@@ -36,103 +36,187 @@
 # — mixed lifetimes there (e.g. a deliberate *-triage.json resume point) make
 # a time anchor unsafe.
 
-set -euo pipefail
-
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-
-if [ $# -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
-  awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"
-  exit 0
-fi
-
-reject() {
+swe_workbench_new_run_dir_reject() {
   printf 'new-run-dir: %s\n' "$*" >&2
-  exit 1
+  return 1
 }
 
-PREFIX="${1:-}"
-ID="${2:-}"
+swe_workbench_new_run_dir_impl() (
+  set -euo pipefail
 
-[ -n "$PREFIX" ] || reject "flow prefix argument is required"
-[ -n "$ID" ] || reject "id argument is required"
+  local tmp_base="${1:-}"
+  local reaper="${2:-}"
+  shift 2 || {
+    swe_workbench_new_run_dir_reject 'internal tmp base and reaper are required'
+    return 1
+  }
 
-case "$PREFIX" in
-  pr-review|pr-followup|address-feedback|extend|capture|audit-emit|hotfix) ;;
-  review-*)
-    printf '%s' "$PREFIX" | grep -qE '^review-[a-z][a-z-]*$' || reject "invalid review-* prefix: $PREFIX"
-    ;;
-  *) reject "unrecognized flow prefix: $PREFIX" ;;
-esac
+  if [ -z "$tmp_base" ]; then
+    swe_workbench_new_run_dir_reject 'internal tmp base is required'
+    return 1
+  fi
+  case "$tmp_base" in
+    /*) ;;
+    *)
+      swe_workbench_new_run_dir_reject "internal tmp base must be absolute: $tmp_base"
+      return 1
+      ;;
+  esac
+  if [ -z "$reaper" ]; then
+    swe_workbench_new_run_dir_reject 'internal reaper is required'
+    return 1
+  fi
 
-case "$ID" in
-  ''|*[!0-9]*) reject "id must be a non-negative integer: $ID" ;;
-esac
+  if [ $# -eq 1 ] && { [ "$1" = '--help' ] || [ "$1" = '-h' ]; }; then
+    awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"
+    return 0
+  fi
 
-# Repo scoping: explicit --repo owner/repo wins (the PR record in
-# hand when the invocation carried a full PR URL); otherwise the cwd's origin
-# remote; otherwise the empty slug -> legacy un-scoped naming, so behavior in
-# non-git contexts is byte-for-byte legacy.
-SCOPE_SLUG=""
-case "${3:-}" in
-  --repo)
-    [ -n "${4:-}" ] || reject "--repo requires a value (owner/repo)"
-    SCOPE_SLUG=$("$SCRIPT_DIR/swe-workbench-repo-scope" --repo "$4") \
-      || reject "invalid --repo value: $4"
-    ;;
-  "") ;;
-  *) reject "unexpected argument: $3 (usage: new-run-dir <prefix> <id> [--repo owner/repo])" ;;
-esac
-if [ -z "$SCOPE_SLUG" ]; then
-  SCOPE_SLUG=$("$SCRIPT_DIR/swe-workbench-repo-scope" 2>/dev/null) || SCOPE_SLUG=""
+  local script_dir
+  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+  local prefix="${1:-}"
+  local id="${2:-}"
+  if [ -z "$prefix" ]; then
+    swe_workbench_new_run_dir_reject 'flow prefix argument is required'
+    return 1
+  fi
+  if [ -z "$id" ]; then
+    swe_workbench_new_run_dir_reject 'id argument is required'
+    return 1
+  fi
+
+  case "$prefix" in
+    pr-review|pr-followup|address-feedback|extend|capture|audit-emit|hotfix) ;;
+    review-*)
+      if ! printf '%s' "$prefix" | grep -qE '^review-[a-z][a-z-]*$'; then
+        swe_workbench_new_run_dir_reject "invalid review-* prefix: $prefix"
+        return 1
+      fi
+      ;;
+    *)
+      swe_workbench_new_run_dir_reject "unrecognized flow prefix: $prefix"
+      return 1
+      ;;
+  esac
+
+  case "$id" in
+    ''|*[!0-9]*)
+      swe_workbench_new_run_dir_reject "id must be a non-negative integer: $id"
+      return 1
+      ;;
+  esac
+
+  local scope_slug=''
+  case "${3:-}" in
+    --repo)
+      if [ -z "${4:-}" ]; then
+        swe_workbench_new_run_dir_reject '--repo requires a value (owner/repo)'
+        return 1
+      fi
+      if [ "$#" -ne 4 ]; then
+        swe_workbench_new_run_dir_reject "unexpected argument: ${5:-} (usage: new-run-dir <prefix> <id> [--repo owner/repo])"
+        return 1
+      fi
+      scope_slug=$("$script_dir/swe-workbench-repo-scope" --repo "$4") || {
+        swe_workbench_new_run_dir_reject "invalid --repo value: $4"
+        return 1
+      }
+      ;;
+    '') ;;
+    *)
+      swe_workbench_new_run_dir_reject "unexpected argument: $3 (usage: new-run-dir <prefix> <id> [--repo owner/repo])"
+      return 1
+      ;;
+  esac
+  if [ -z "$scope_slug" ]; then
+    scope_slug=$("$script_dir/swe-workbench-repo-scope" 2>/dev/null) || scope_slug=''
+  fi
+
+  local canon_tmp
+  canon_tmp=$(cd "$tmp_base" 2>/dev/null && pwd -P) || canon_tmp="$tmp_base"
+  local run_root="${canon_tmp}/swe-workbench-run"
+
+  mkdir -p -- "$canon_tmp" || {
+    swe_workbench_new_run_dir_reject "failed to create scratch root parent: $canon_tmp"
+    return 1
+  }
+  if [ -L "$run_root" ]; then
+    swe_workbench_new_run_dir_reject "scratch root must not be a symlink: $run_root"
+    return 1
+  fi
+  if [ -e "$run_root" ]; then
+    if [ ! -d "$run_root" ]; then
+      swe_workbench_new_run_dir_reject "scratch root must be a directory: $run_root"
+      return 1
+    fi
+    if [ ! -O "$run_root" ]; then
+      swe_workbench_new_run_dir_reject "scratch root is foreign-owned: $run_root"
+      return 1
+    fi
+  elif ! mkdir -- "$run_root"; then
+    swe_workbench_new_run_dir_reject "failed to create scratch root: $run_root"
+    return 1
+  fi
+  # No "--" here: BSD/macOS chmod (unlike GNU) does not recognize it as an
+  # end-of-options marker and errors "chmod: --: No such file or directory".
+  if ! chmod 0700 "$run_root"; then
+    swe_workbench_new_run_dir_reject "failed to secure scratch root: $run_root"
+    return 1
+  fi
+
+  # ── Age-gated orphan sweep ──────────────────────────────────────────────────
+
+  local sweep_age_hours=24
+  local now_epoch
+  now_epoch=$(date +%s)
+  local entry base mtime_epoch age_hours
+
+  for entry in "$run_root"/*; do
+    [ -e "$entry" ] || continue  # no-match glob guard (nullglob not assumed)
+    base="$(basename "$entry")"
+    printf '%s' "$base" | grep -qE '^(pr-review|pr-followup|address-feedback|review-[a-z][a-z-]*|extend|capture|audit-emit|hotfix)(-[A-Za-z0-9._-]+)?-[0-9]+-[A-Za-z0-9]{6}$' || continue
+    [ -O "$entry" ] || continue
+    # GNU (-c) tried first: BSD/macOS stat rejects the unrecognized -c option
+    # before touching any file argument, so it fails cleanly with no stdout.
+    # The reverse order is NOT safe: on GNU stat, -f means "filesystem status"
+    # (a flag, not a format-string parameter) — `stat -f '%m' "$entry"` is
+    # parsed as two file operands ("%m" and "$entry"), and GNU stat still
+    # prints filesystem info for the operand that exists even though the
+    # other fails, corrupting this capture with multi-line garbage instead of
+    # failing outright.
+    mtime_epoch=$(stat -c '%Y' "$entry" 2>/dev/null || stat -f '%m' "$entry" 2>/dev/null) || continue
+    age_hours=$(( (now_epoch - mtime_epoch) / 3600 ))
+    [ "$age_hours" -ge "$sweep_age_hours" ] || continue
+    "$reaper" "$entry" >/dev/null 2>&1 || true
+  done
+
+  # ── Allocation ───────────────────────────────────────────────────────────────
+  # Explicit-template form only — `mktemp -d -t prefix` is NOT portable between
+  # macOS (BSD mktemp) and GNU mktemp (different -t semantics). mktemp's O_EXCL
+  # creation is what makes two concurrent allocations for the same PR distinct.
+  local name_stem
+  if [ -n "$scope_slug" ]; then
+    name_stem="${prefix}-${scope_slug}-${id}"
+  else
+    name_stem="${prefix}-${id}"
+  fi
+  local run_dir
+  run_dir=$(mktemp -d "${run_root}/${name_stem}-XXXXXX") || {
+    swe_workbench_new_run_dir_reject 'mktemp -d failed'
+    return 1
+  }
+  chmod 0700 "$run_dir"
+
+  printf '%s\n' "$run_dir"
+)
+
+swe_workbench_new_run_dir_main() {
+  local script_dir
+  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 1
+  swe_workbench_new_run_dir_impl /tmp "$script_dir/swe-workbench-reap-run-dir" "$@"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  swe_workbench_new_run_dir_main "$@"
 fi
-
-REAP="$SCRIPT_DIR/swe-workbench-reap-run-dir"
-
-CANON_TMP=$(cd /tmp 2>/dev/null && pwd -P) || CANON_TMP="/tmp"
-RUN_ROOT="${CANON_TMP}/swe-workbench-run"
-
-# The mkdir -p on world-writable /tmp is the one squat-sensitive step in this
-# whole flow — kept here, audited once, rather than copy-pasted into every
-# calling SKILL.md.
-mkdir -p -- "$RUN_ROOT"
-# No "--" here: BSD/macOS chmod (unlike GNU) does not recognize it as an
-# end-of-options marker and errors "chmod: --: No such file or directory".
-chmod 0700 "$RUN_ROOT" 2>/dev/null || true
-
-# ── Age-gated orphan sweep ──────────────────────────────────────────────────
-
-SWEEP_AGE_HOURS=24
-NOW_EPOCH=$(date +%s)
-
-for entry in "$RUN_ROOT"/*; do
-  [ -e "$entry" ] || continue  # no-match glob guard (nullglob not assumed)
-  base="$(basename "$entry")"
-  printf '%s' "$base" | grep -qE '^(pr-review|pr-followup|address-feedback|review-[a-z][a-z-]*|extend|capture|audit-emit|hotfix)(-[A-Za-z0-9._-]+)?-[0-9]+-[A-Za-z0-9]{6}$' || continue
-  [ -O "$entry" ] || continue
-  # GNU (-c) tried first: BSD/macOS stat rejects the unrecognized -c option
-  # before touching any file argument, so it fails cleanly with no stdout.
-  # The reverse order is NOT safe: on GNU stat, -f means "filesystem status"
-  # (a flag, not a format-string parameter) — `stat -f '%m' "$entry"` is
-  # parsed as two file operands ("%m" and "$entry"), and GNU stat still
-  # prints filesystem info for the operand that exists even though the
-  # other fails, corrupting this capture with multi-line garbage instead of
-  # failing outright.
-  mtime_epoch=$(stat -c '%Y' "$entry" 2>/dev/null || stat -f '%m' "$entry" 2>/dev/null) || continue
-  age_hours=$(( (NOW_EPOCH - mtime_epoch) / 3600 ))
-  [ "$age_hours" -ge "$SWEEP_AGE_HOURS" ] || continue
-  "$REAP" "$entry" >/dev/null 2>&1 || true
-done
-
-# ── Allocation ───────────────────────────────────────────────────────────────
-# Explicit-template form only — `mktemp -d -t prefix` is NOT portable between
-# macOS (BSD mktemp) and GNU mktemp (different -t semantics). mktemp's O_EXCL
-# creation is what makes two concurrent allocations for the same PR distinct.
-if [ -n "$SCOPE_SLUG" ]; then
-  NAME_STEM="${PREFIX}-${SCOPE_SLUG}-${ID}"
-else
-  NAME_STEM="${PREFIX}-${ID}"
-fi
-RUN_DIR=$(mktemp -d "${RUN_ROOT}/${NAME_STEM}-XXXXXX") || reject "mktemp -d failed"
-chmod 0700 "$RUN_DIR"
-
-printf '%s\n' "$RUN_DIR"
