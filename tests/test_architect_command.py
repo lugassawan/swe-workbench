@@ -276,9 +276,9 @@ def test_architect_catalog_row_mentions_save_to_and_no_other_row_does():
     with_save_to = [ln.split("|")[1].strip() for ln in rows if "Save to" in ln]
     assert with_save_to == ["`/swe-workbench:architect <decision>`"], with_save_to
 
+
 # --- Doc type selection (--type) -------------------------------------------
 
-ARCHITECT_AGENT = ROOT / "agents" / "architect.md"
 TEMPLATES_DIR = ROOT / "skills" / "principle-technical-proposals" / "templates"
 
 DOC_TYPES = [
