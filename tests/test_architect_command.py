@@ -247,10 +247,15 @@ def test_agent_never_invents_human_owned_fields():
     assert "`TBD`" in bullet and "`## Decision`" in bullet
 
 
-def test_agent_adr_renders_every_adr_section():
+def test_agent_adr_bullet_defers_to_the_template_and_names_no_sections():
+    """The ADR section list lives only in adr.md; the output-contract bullet must point, not enumerate."""
     bullet = _agent_bullet("- **ADR.**")
-    for section in ("Status", "Date", "Deciders", "Context", "Decision", "Consequences", "Supersedes"):
-        assert section in bullet
+    assert "`## ADR`" in bullet and "`## ADR numbering and location`" in bullet
+    assert "Target path" in bullet
+    headings = re.findall(r"^## (.+)$", ADR_TEMPLATE.read_text(), re.M)
+    assert headings, "adr.md must have ## headings"
+    named = [h for h in headings if re.search(rf"\b{re.escape(h)}\b", bullet)]
+    assert not named, f"ADR bullet re-enumerates template sections: {named}"
 
 
 def test_agent_degrades_when_template_unreadable():
