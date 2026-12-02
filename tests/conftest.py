@@ -8,7 +8,23 @@ from typing import Final
 import pytest
 
 
-def real_tool_path(name: str) -> str:
+def _is_shims_dir(entry: str) -> bool:
+    return os.path.basename(entry.rstrip("/")) == "shims"
+
+
+def path_without_shims(path: str | None = None) -> str:
+    """`path` (default: the ambient PATH) with version-manager `shims` dirs removed.
+
+    A test that overrides HOME runs outside the developer's mise/asdf/pyenv
+    configuration, where a shim for a tool the manager does not own errors out
+    instead of falling through to the system binary. CI has real binaries on
+    PATH; dropping shim dirs gives local runs the same resolution.
+    """
+    source = os.environ.get("PATH", "") if path is None else path
+    return os.pathsep.join(e for e in source.split(os.pathsep) if e and not _is_shims_dir(e))
+
+
+def real_tool_path(name: str, *, required: bool = True) -> str | None:
     """Resolve `name` to a real binary, skipping version-manager shim dirs.
 
     A test that writes a PATH-prepended wrapper which `exec`s `shutil.which(name)`
@@ -16,15 +32,10 @@ def real_tool_path(name: str) -> str:
     manager does not actually own: the shim falls back to the next `name` on PATH,
     which is the wrapper itself. Resolve past shim dirs so wrappers exec a real binary.
     """
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry or os.path.basename(entry.rstrip("/")) == "shims":
-            continue
-        candidate = os.path.join(entry, name)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    found = shutil.which(name)
-    assert found, f"{name} must be installed"
+    found = shutil.which(name, path=path_without_shims()) or shutil.which(name)
+    assert found or not required, f"{name} must be installed"
     return found
+
 
 # _CLEAN_ENV: subprocess-safe environment for tests that spawn git or bash.
 #

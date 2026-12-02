@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import validate
+from conftest import path_without_shims
 
 ROOT = Path(__file__).parent.parent
 DESIGN_CMD = ROOT / "commands" / "design.md"
@@ -167,7 +168,7 @@ def gate_env(tmp_path):
 
     def run(*, author_json, **env):
         full = {
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "PATH": f"{bin_dir}{os.pathsep}{path_without_shims()}",
             "HOME": str(tmp_path),
             "PR": "7",
             "PR_JSON": author_json,
@@ -412,7 +413,7 @@ def cleanup_env(tmp_path):
 
     def run(**env):
         full = {
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "PATH": f"{bin_dir}{os.pathsep}{path_without_shims()}",
             "HOME": str(tmp_path),
             "PR": "7",
             "PR_BRANCH": "feature/x",
