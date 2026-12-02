@@ -1,0 +1,6 @@
+which template should I use to write a design doc versus an RFC for a change that touches other teams
+I need to write a proposal for the team — what sections belong in a one-pager before we commit to a full design doc
+give me a template for an ADR that records the architecture decision with status, deciders, and consequences
+give me a spike report template for a time-boxed technical investigation with a question, findings, and a recommendation
+what should a build vs buy evaluation include to compare vendor options against building it ourselves
+we want to propose a process change for how the team does code review — what format should the proposal take
