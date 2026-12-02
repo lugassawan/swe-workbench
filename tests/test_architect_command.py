@@ -270,3 +270,74 @@ def test_architect_catalog_row_mentions_type_flag():
     rows = [ln for ln in DOCS_CATALOG.read_text().splitlines() if ln.startswith("| `/swe-workbench:architect")]
     assert rows, "catalog must have the architect command row"
     assert "--type" in rows[0]
+
+
+# --- ADR contract ----------------------------------------------------------
+
+ADR_TEMPLATE = TEMPLATES_DIR / "adr.md"
+AGENTS_DIR = ROOT / "agents"
+
+
+def _section(text: str, heading: str) -> str:
+    """Body of the `## <heading>` section, up to the next `## ` heading."""
+    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match, f"missing '## {heading}' section"
+    return match.group(1)
+
+
+def test_architect_agent_adr_section_uses_canonical_template():
+    """The architect fills the principle-technical-proposals ADR template; it does not define its own shape."""
+    adr = _section(ARCHITECT_AGENT.read_text(), "ADR")
+    assert "swe-workbench:principle-technical-proposals" in adr
+    assert "templates/adr.md" in adr
+    template = ADR_TEMPLATE.read_text()
+    for heading, pointer in (("## Context", "**Context**"), ("## Consequences", "**Consequences**")):
+        assert heading in template and pointer in adr, f"architect must point at the template's {heading!r} section"
+    assert "**Negative:**" in template and "Negative" in adr, "risk placement must match the template's Negative bullet"
+
+
+def test_architect_agent_defines_adr_numbering_and_location():
+    section = _section(ARCHITECT_AGENT.read_text(), "ADR numbering and location")
+    for directory in ("docs/adr/", "docs/decisions/", "doc/adr/", "adr/"):
+        assert directory in section, f"numbering rule must detect {directory}"
+    assert "NNNN-<kebab-slug>.md" in section
+    assert "Superseded by ADR-NNNN" in section, "numbering rule must require the superseded ADR's Status edit"
+
+
+def test_architect_output_contract_leads_with_artifact_kind():
+    contract = _section(ARCHITECT_AGENT.read_text(), "Output contract")
+    assert contract.lstrip().startswith("- **Artifact kind**"), "Output contract must open with Artifact kind"
+    assert "Target path" in contract, "ADR output must carry a proposed Target path"
+
+
+def test_architect_command_points_at_template_instead_of_listing_adr_sections():
+    text = ARCHITECT_CMD.read_text()
+    assert "templates/adr.md" in text, "commands/architect.md must reference the ADR template by path"
+    for enumerated in ("Context & forcing function", "Options considered", "Open questions"):
+        assert enumerated not in text, f"commands/architect.md still re-enumerates {enumerated!r}"
+
+
+def _single_shape_sources():
+    return [*sorted(AGENTS_DIR.glob("*.md")), *sorted(COMMANDS_DIR.glob("*.md")), DOCS_CATALOG]
+
+
+def test_adr_section_list_is_defined_only_by_the_template():
+    """Single-shape ratchet: only templates/adr.md may enumerate ADR sections or Status values."""
+    template = ADR_TEMPLATE.read_text()
+    assert re.search(r"Proposed \| Accepted", template), "template must keep the Status vocabulary this ratchet guards"
+    triad = re.compile(r"Context\s*/\s*Decision\s*/\s*Consequences")
+    status_enum = re.compile(r"Status\s*\(Proposed|Proposed\s*\|\s*Accepted")
+    offenders = [
+        f"{path.relative_to(ROOT)}: {name}"
+        for path in _single_shape_sources()
+        for name, pattern in (("section triad", triad), ("status enumeration", status_enum))
+        if pattern.search(path.read_text())
+    ]
+    assert not offenders, f"ADR shape defined outside templates/adr.md: {offenders}"
+
+
+def test_adr_filename_rule_lives_only_in_architect_agent():
+    """NNNN-<slug> ADR filename rules appear only in agents/architect.md."""
+    rule = re.compile(r"NNNN-<")
+    owners = {path.relative_to(ROOT).as_posix() for path in _single_shape_sources() if rule.search(path.read_text())}
+    assert owners == {"agents/architect.md"}, f"ADR filename rule must live only in agents/architect.md, found {owners}"

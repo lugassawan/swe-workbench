@@ -17,7 +17,7 @@ description: Use to understand an unfamiliar codebase — presents architecture 
 ## When NOT to invoke
 
 - **Defect detection or ranked findings** → use `swe-workbench:workflow-codebase-audit` (cold-start multi-axis sweep with reasoning chains and severity ranking).
-- **Generating new prose documentation** (READMEs, ADRs, ARCHITECTURE files) → use `/swe-workbench:document` which delegates to the `swe-workbench:tech-writer` subagent.
+- **Generating new prose documentation** (READMEs, ARCHITECTURE files) → use `/swe-workbench:document` which delegates to the `swe-workbench:tech-writer` subagent. ADRs are decision docs → use `/swe-workbench:architect`.
 - **Known bug with a repro** → use `/swe-workbench:debug`.
 - **PR diff review** → use `/swe-workbench:review`.
 
