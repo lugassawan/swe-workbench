@@ -14,11 +14,29 @@
 
 <problem and who is affected>
 
+## Goals
+
+<!-- What must be true when this ships, stated as outcomes a reviewer can check. -->
+
+- <goal>
+
+## Non-goals
+
+<!-- What this RFC deliberately does not attempt, so reviewers do not argue for it. -->
+
+- <non-goal>
+
 ## Detailed design
 
 <!-- Specific enough that another team could review the impact on their systems. Cover interfaces, data, migration, and compatibility. -->
 
 <design>
+
+## Rollout and rollback
+
+<!-- How this reaches production in stages, what signal gates each stage, and how to undo it. Name the point of no return if there is one. -->
+
+<rollout stages, gating signals, rollback path>
 
 ## Drawbacks
 
