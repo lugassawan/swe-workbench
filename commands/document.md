@@ -1,5 +1,5 @@
 ---
-description: Generate or update documentation (README, ADR, ARCHITECTURE, inline comments) via the tech-writer subagent
+description: Generate or update documentation (README, ARCHITECTURE/OVERVIEW, inline comments) via the tech-writer subagent
 argument-hint: <artifact, file, or topic>
 ---
 
@@ -7,11 +7,13 @@ argument-hint: <artifact, file, or topic>
 
 Target: $ARGUMENTS
 
+**Routing.** This command writes descriptive docs only. An ADR, RFC, design-doc or decision-record request is not delegated: tell the user to run `/swe-workbench:architect` with that decision's topic taken from $ARGUMENTS. If the request also asks for descriptive docs, delegate only that part below and redirect the rest. If nothing descriptive remains, stop after the redirect.
+
 If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context` first and prepend its structured summary to the delegation context below. Skip if $ARGUMENTS is free-text with no recognizable ref. (Trigger patterns are defined in that skill's "When to invoke" section.)
 
 Delegate to the `swe-workbench:tech-writer` subagent. Its output must include:
 
-1. **Artifact type** — which category (README section, ADR, ARCHITECTURE/OVERVIEW, inline comment).
+1. **Artifact type** — which category (README section, ARCHITECTURE/OVERVIEW, inline comment).
 2. **Target path** — the exact file path the artifact will live at.
 3. **Style notes detected** — heading case, voice, list style, em-dash usage, and any other conventions observed in existing top-level docs.
 4. **Draft or diff** — the content to be written.
