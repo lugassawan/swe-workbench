@@ -53,8 +53,8 @@ SKILLS_DIR = ROOT / "skills"
 # derives the flag from the session's active tool registry). One-directional
 # like validate.py's budgets: a deliberate shrink leaves headroom — growth,
 # not shrink, is what issue #700 targets.
-TOOL_VOCAB_SECTION_CHAR_CAP_TASK_TOOL = 3606
-TOOL_VOCAB_SECTION_CHAR_CAP_NO_TASK_TOOL = 3526
+TOOL_VOCAB_SECTION_CHAR_CAP_TASK_TOOL = 3637  # +1 skill id in the legend (principle-technical-proposals +31) — measured, not estimated
+TOOL_VOCAB_SECTION_CHAR_CAP_NO_TASK_TOOL = 3557  # same +31 legend growth
 BIN_SCRIPTS_SECTION_CHAR_CAP = 1506  # +1 script row (swe-workbench-plan-evidence +31) — measured, not estimated
 
 # Concatenated (not a single literal) so this fixture's shape never appears contiguous in this
