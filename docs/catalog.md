@@ -68,6 +68,7 @@ Pi Coding Agent coverage of these commands/skills/agents is ratcheted by `tests/
 | `swe-workbench:principle-ddd` | "DDD", "domain-driven", "bounded context", "aggregate", "value object", "ubiquitous language". |
 | `swe-workbench:principle-solid` | "SOLID", "single responsibility", "open-closed", "Liskov", "interface segregation", "dependency inversion". |
 | `swe-workbench:principle-tdd` | "TDD", "test-driven", "red green refactor", "unit test", "test first". |
+| `swe-workbench:principle-technical-proposals` | "design doc", "RFC", "ADR", "proposal", "one-pager", "spike report", "migration plan", "deprecation proposal", "build vs buy", "tech spec", "process change". |
 | `swe-workbench:principle-testing` | "test pyramid", "test double", "mock", "stub", "fake", "fixture", "coverage", "mutation testing", "flaky", "contract test", "property-based test", "characterization test". |
 | `swe-workbench:principle-design-patterns` | "design pattern", "strategy", "factory", "observer", "decorator", "adapter". |
 | `swe-workbench:principle-clean-code` | "clean code", "function length", "naming", "DRY", "KISS", "YAGNI", "abstraction level", "error handling". |

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import _CLEAN_ENV
+from conftest import _CLEAN_ENV, real_tool_path
 
 ROOT = Path(__file__).parent.parent
 HOOK = ROOT / "hooks" / "rtk_worktree_guard.sh"
@@ -232,7 +232,7 @@ class Sandbox:
         for d in (self.home / ".claude", self.tmpdir, self.stub_bin, self.tool_bin, self.elsewhere):
             d.mkdir(parents=True)
         for name in _TOOLS:
-            real = shutil.which(name)
+            real = real_tool_path(name, required=False)
             if real:
                 (self.tool_bin / name).symlink_to(real)
         self.stub = _write_stub(self.stub_bin)

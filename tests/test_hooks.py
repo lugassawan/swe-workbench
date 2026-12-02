@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import _CLEAN_ENV
+from conftest import _CLEAN_ENV, real_tool_path
 from pi_guard_fixtures import (
     BASH_GUARD_BRANCH_FIXTURES,
     BASH_GUARD_FIXTURES,
@@ -3155,8 +3155,8 @@ class TestShortCircuit:
         trace = tmp_path / "trace"
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        real_jq = shutil.which("jq")
-        real_grep = shutil.which("grep")
+        real_jq = real_tool_path("jq")
+        real_grep = real_tool_path("grep")
         for tool, real in [("jq", real_jq), ("grep", real_grep)]:
             shim = bin_dir / tool
             shim.write_text(
@@ -3431,7 +3431,7 @@ def path_without(tmp_path):
         for tool in ("jq", "awk", "tr", "grep", "git", "bash", "env", "cat"):
             if tool == missing:
                 continue
-            found = shutil.which(tool)
+            found = real_tool_path(tool)
             assert found, f"{tool} must exist to build the shim"
             (shim / tool).symlink_to(found)
         assert not (shim / missing).exists()
@@ -3460,13 +3460,13 @@ def failing_awk_path(tmp_path):
     shim = tmp_path / "failing-awk-bin"
     shim.mkdir()
     for tool in ("jq", "tr", "grep", "git", "bash", "env", "cat"):
-        (shim / tool).symlink_to(shutil.which(tool))
+        (shim / tool).symlink_to(real_tool_path(tool))
     awk = shim / "awk"
     awk.write_text(
         "#!/bin/sh\n"
         'for program; do :; done\n'
         'case "$program" in *"$SWB_FAIL_AWK_MARKER"*) exit 1 ;; esac\n'
-        f'exec "{shutil.which("awk")}" "$@"\n'
+        f'exec "{real_tool_path("awk")}" "$@"\n'
     )
     awk.chmod(0o755)
     return str(shim)

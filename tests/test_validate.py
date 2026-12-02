@@ -814,7 +814,7 @@ class TestCheckDescriptionBudget:
         # a regex/inequality check here would let a defeating widening slip
         # through unnoticed. See scripts/validate.py's constant comments for
         # where these numbers come from.
-        assert validate.SKILL_DESCRIPTION_BUDGET_CHARS == 20609
+        assert validate.SKILL_DESCRIPTION_BUDGET_CHARS == 20858
         assert validate.AGENT_DESCRIPTION_BUDGET_CHARS == 6087
         assert validate.PER_SKILL_DESCRIPTION_CAP_CHARS == 900
 
@@ -1401,6 +1401,107 @@ class TestPrinciplePostmortemSkill:
         val.check_skills()
         val.check_unwired_principle_skills()
         assert val.FAILURES == [], f"validate.py failures: {val.FAILURES}"
+
+
+# ──────────────────────────────────────────────
+# principle-technical-proposals skill structural assertions
+# ──────────────────────────────────────────────
+
+class TestPrincipleTechnicalProposalsSkill:
+    """Structural tests: the skill, its trigger fixtures, and the ten proposal-doc
+    templates must exist, and each template must carry the section headings that
+    the SKILL.md selector and writing guidance rely on."""
+
+    SKILL_DIR = Path(__file__).parent.parent / "skills" / "principle-technical-proposals"
+    SKILL_PATH = SKILL_DIR / "SKILL.md"
+    TRIGGERS_PATH = SKILL_DIR / "triggers.txt"
+    TEMPLATES_DIR = SKILL_DIR / "templates"
+
+    REQUIRED_HEADINGS = {
+        "one-pager": ["Problem", "Proposal", "Alternatives", "Ask"],
+        "design-doc": [
+            "Context", "Goals", "Non-goals", "Design", "Alternatives",
+            "Risks", "Rollout", "Open questions",
+        ],
+        "rfc": [
+            "Summary", "Motivation", "Detailed design", "Drawbacks",
+            "Alternatives", "Unresolved questions", "Approvers", "Comment deadline",
+        ],
+        "adr": [
+            "Status", "Date", "Deciders", "Context", "Decision",
+            "Consequences", "Supersedes",
+        ],
+        "tech-spec": [
+            "Overview", "Requirements", "Architecture", "Interfaces",
+            "Task breakdown", "Testing", "Rollout",
+        ],
+        "spike-report": [
+            "Question", "Time-box", "Approach", "Findings",
+            "Recommendation", "Next steps",
+        ],
+        "migration-plan": [
+            "Motivation", "Current state", "Target state", "Phases",
+            "Rollback", "Verification", "Cutover",
+        ],
+        "deprecation": [
+            "What is deprecated", "Rationale", "Replacement", "Timeline",
+            "Migration path", "Communication",
+        ],
+        "build-vs-buy": [
+            "Need", "Criteria", "Options", "Total cost", "Risks", "Recommendation",
+        ],
+        "process-change": [
+            "Current process", "Problem", "Proposed process", "Success metrics",
+            "Pilot", "Rollback",
+        ],
+    }
+
+    def test_skill_file_exists_with_name_and_canary(self):
+        assert self.SKILL_PATH.exists(), "skills/principle-technical-proposals/SKILL.md must exist"
+        text = self.SKILL_PATH.read_text(encoding="utf-8")
+        assert "name: principle-technical-proposals" in text
+        assert "<!-- preload-canary: SWB-PRELOAD-PRINCIPLE-TECHNICAL-PROPOSALS -->" in text
+
+    def test_triggers_has_four_or_more_fixtures(self):
+        assert self.TRIGGERS_PATH.exists(), "triggers.txt must exist"
+        lines = [
+            ln for ln in self.TRIGGERS_PATH.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert len(lines) >= 4, f"triggers.txt must have ≥4 fixtures, got {len(lines)}"
+
+    @pytest.mark.parametrize("template", sorted(REQUIRED_HEADINGS))
+    def test_template_exists_and_is_non_empty(self, template):
+        path = self.TEMPLATES_DIR / f"{template}.md"
+        assert path.exists(), f"templates/{template}.md must exist"
+        assert path.read_text(encoding="utf-8").strip(), f"templates/{template}.md is empty"
+
+    @pytest.mark.parametrize("template", sorted(REQUIRED_HEADINGS))
+    def test_template_has_required_headings(self, template):
+        import re
+        path = self.TEMPLATES_DIR / f"{template}.md"
+        assert path.exists(), f"templates/{template}.md must exist"
+        text = path.read_text(encoding="utf-8")
+        missing = [
+            heading for heading in self.REQUIRED_HEADINGS[template]
+            if not re.search(rf"^#+\s+{re.escape(heading)}\b", text, re.IGNORECASE | re.MULTILINE)
+        ]
+        assert not missing, f"templates/{template}.md missing headings: {missing}"
+
+    def test_template_dir_matches_required_headings(self):
+        on_disk = {p.stem for p in self.TEMPLATES_DIR.glob("*.md")}
+        assert on_disk == set(self.REQUIRED_HEADINGS), (
+            "templates/ and REQUIRED_HEADINGS must list the same templates"
+        )
+
+    def test_which_template_section_names_every_template(self):
+        import re
+        text = self.SKILL_PATH.read_text(encoding="utf-8")
+        match = re.search(r"^## Which template.*?(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+        assert match, "SKILL.md must have a '## Which template' section"
+        section = match.group(0)
+        missing = [t for t in self.REQUIRED_HEADINGS if f"{t}.md" not in section]
+        assert not missing, f"'Which template' section must name every template file: {missing}"
 
 
 # ──────────────────────────────────────────────
