@@ -132,24 +132,49 @@ def test_command_type_to_template_map_resolves_on_disk():
         )
 
 
+def test_every_shipped_template_is_mapped_except_tech_spec():
+    """A new template with no --type mapping must be a deliberate choice, not an oversight."""
+    shipped = {p.name for p in TEMPLATES_DIR.glob("*.md")}
+    assert shipped - {"tech-spec.md"} == set(TYPE_TO_TEMPLATE.values())
+
+
 def test_command_does_not_offer_tech_spec_as_a_type():
-    """tech-spec is a build plan, not a decision; it must not be a --type value."""
-    assert "`tech-spec`" not in _command_text()
+    """tech-spec is a build plan, not a decision: no type maps to it, and inference skips its row."""
+    text = _command_text()
+    assert not re.search(r"→\s*`tech-spec\.md`", text), "no --type may map to tech-spec.md"
+    assert "Ignore the `tech-spec.md` row" in text, "inference must skip the tech-spec row of the table"
+    assert "tech-spec" not in _valid_list(text)
+
+
+def _valid_list(text: str) -> list[str]:
+    m = re.search(r"unknown --type '<value>'; valid: ([^`]+)`", text)
+    assert m, "command must print `unknown --type '<value>'; valid: ...`"
+    return [v.strip() for v in m.group(1).split(",")]
 
 
 def test_command_stops_on_unknown_type_value():
     text = _command_text()
-    assert "unknown --type" in text
-    assert "valid:" in text
-    assert "--type=<" in text, "must accept the --type=<value> form"
+    assert _valid_list(text) == DOC_TYPES, "printed valid: list must match the supported types"
+    assert "and stop" in text
+    assert "--type=<value>" in text, "must accept the --type=<value> form"
+    assert "missing" in text and "more than once" in text, "must define missing and repeated --type"
 
 
 def test_command_infers_and_confirms_type_when_flag_absent():
     text = _command_text()
-    assert 'header "Doc type"' in text
-    assert "AskUserQuestion" in text
-    assert "(Recommended)" in text
-    assert "principle-technical-proposals" in text, "inference must defer to the skill's 'Which template?' table"
+    bullet = next(ln for ln in text.splitlines() if ln.startswith("- **No `--type`:**"))
+    assert "swe-workbench:principle-technical-proposals" in bullet and '"Which template?"' in bullet
+    assert 'header "Doc type"' in bullet and "`AskUserQuestion`" in bullet
+    assert '"(Recommended)"' in bullet and "listed first" in bullet
+    assert "at most 4 options" in bullet
+    assert "both standard and grill modes" in bullet
+    assert "infer `adr`" in bullet, "no clear match must fall back to adr"
+    assert "re-ask once" in bullet, "free-text Other answers must be validated"
+
+
+def test_command_passes_resolved_type_to_grill_loop():
+    text = _command_text()
+    assert re.search(r"pass the resolved type and its template name to `swe-workbench:workflow-grill`", text)
 
 
 def test_command_delegates_with_doc_type_line():
@@ -178,27 +203,61 @@ def test_command_description_covers_more_than_adr():
     assert "design doc" in fm["description"].lower()
 
 
+def _agent_bullet(prefix: str) -> str:
+    return next(ln for ln in _agent_text().splitlines() if ln.startswith(prefix))
+
+
 def test_agent_reads_template_via_proposals_skill():
-    text = _agent_text()
-    assert "swe-workbench:principle-technical-proposals" in text
-    assert "templates/" in text
-    assert "Doc type:" in text
+    bullet = _agent_bullet("- **Pick the template.**")
+    assert "Invoke `swe-workbench:principle-technical-proposals` via `Skill`" in bullet
+    assert "`Read` `templates/<file>`" in bullet
+    assert "Doc type:" in bullet
 
 
-def test_agent_defaults_to_adr_without_a_doc_type():
-    text = _agent_text()
-    assert re.search(r"[Nn]o `Doc type:`.*`adr`", text), "agent must default to adr on direct dispatch"
+def test_agent_has_the_tools_the_template_read_needs():
+    fm = validate.parse_frontmatter(ARCHITECT_AGENT, text=_agent_text())
+    tools = {t.strip() for t in fm["tools"].split(",")}
+    assert {"Skill", "Read", "Glob"} <= tools
+
+
+def test_agent_finds_template_without_the_skill_tool():
+    """Pi drops the Skill tool, so the agent must be able to Glob for the template instead."""
+    bullet = _agent_bullet("- **Pick the template.**")
+    assert "`Skill` is unavailable" in bullet
+    assert "`**/principle-technical-proposals/templates/<file>`" in bullet
+
+
+def test_agent_infers_type_on_direct_dispatch_and_defaults_to_adr():
+    bullet = _agent_bullet("- **Pick the template.**")
+    assert re.search(r"[Nn]o `Doc type:`.*Which template\?.*`adr`", bullet)
+    assert "`tech-spec.md`" in bullet, "tech-spec is not a doc type and must not be inferred"
 
 
 def test_agent_names_shared_rigor_for_every_type():
-    text = _agent_text()
-    for term in ("Constraints", "reversibility", "Risk", "References"):
-        assert term in text, f"shared rigor must mention {term!r}"
-    assert "one-way" in text and "two-way" in text
+    bullet = _agent_bullet("- **Shared rigor (every type).**")
+    for term in (
+        "Constraints", "four sub-fields", "strengths", "weaknesses", "operational cost",
+        "one-way or two-way door", "Risk & invalidation signal", "References",
+    ):
+        assert term in bullet, f"shared-rigor bullet must mention {term!r}"
+
+
+def test_agent_never_invents_human_owned_fields():
+    bullet = _agent_bullet("- **Never invent human-owned fields.**")
+    assert "`TBD`" in bullet and "`## Decision`" in bullet
+
+
+def test_agent_adr_renders_every_adr_section():
+    bullet = _agent_bullet("- **ADR.**")
+    for section in ("Status", "Date", "Deciders", "Context", "Decision", "Consequences", "Supersedes"):
+        assert section in bullet
 
 
 def test_agent_degrades_when_template_unreadable():
-    assert "unreadable" in _agent_text()
+    bullet = _agent_bullet("- **Template unreadable.**")
+    assert "`TEMPLATE-UNAVAILABLE: <file>`" in bullet
+    assert "Decision and Context" in bullet
+    assert "Do not invent template sections" in bullet
 
 
 def test_agent_scope_is_wider_than_adrs():
