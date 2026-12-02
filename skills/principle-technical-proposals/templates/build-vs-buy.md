@@ -18,13 +18,13 @@
 
 ## Options
 
-<!-- At least build, one buy or adopt option, and "do nothing". Score each against the criteria. -->
+<!-- At least build, one buy or adopt option, and "do nothing". Score each 1-5 per criterion; weighted score = sum of score x weight. Cost lives in the Total cost section. -->
 
-| Option | <criterion 1> | <criterion 2> | Total cost | Notes |
+| Option | <criterion 1> | <criterion 2> | Weighted score | Notes |
 |---|---|---|---|---|
-| Build in-house | <score> | <score> | <cost> | <notes> |
-| <vendor or OSS tool> | <score> | <score> | <cost> | <notes> |
-| Do nothing | <score> | <score> | <cost> | <notes> |
+| Build in-house | <score> | <score> | <weighted score> | <notes> |
+| <vendor or OSS tool> | <score> | <score> | <weighted score> | <notes> |
+| Do nothing | <score> | <score> | <weighted score> | <notes> |
 
 ## Total cost
 

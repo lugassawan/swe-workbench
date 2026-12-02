@@ -1,6 +1,6 @@
 # ADR-<NNNN>: <Short decision title>
 
-<!-- ADRs are immutable once Accepted. To change a decision, write a new ADR that supersedes this one. -->
+<!-- ADRs are immutable once Accepted, except the Status line. To change a decision, write a new ADR that supersedes this one and update this ADR's Status to "Superseded by ADR-<NNNN>". -->
 
 ## Status
 

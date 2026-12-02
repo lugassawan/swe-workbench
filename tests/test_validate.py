@@ -1410,7 +1410,7 @@ class TestPrinciplePostmortemSkill:
 class TestPrincipleTechnicalProposalsSkill:
     """Structural tests: the skill, its trigger fixtures, and the ten proposal-doc
     templates must exist, and each template must carry the section headings that
-    follow-up work (agent wiring) will reference."""
+    the SKILL.md selector and writing guidance rely on."""
 
     SKILL_DIR = Path(__file__).parent.parent / "skills" / "principle-technical-proposals"
     SKILL_PATH = SKILL_DIR / "SKILL.md"
@@ -1487,6 +1487,12 @@ class TestPrincipleTechnicalProposalsSkill:
             if not re.search(rf"^#+\s+{re.escape(heading)}\b", text, re.IGNORECASE | re.MULTILINE)
         ]
         assert not missing, f"templates/{template}.md missing headings: {missing}"
+
+    def test_template_dir_matches_required_headings(self):
+        on_disk = {p.stem for p in self.TEMPLATES_DIR.glob("*.md")}
+        assert on_disk == set(self.REQUIRED_HEADINGS), (
+            "templates/ and REQUIRED_HEADINGS must list the same templates"
+        )
 
     def test_which_template_section_names_every_template(self):
         import re

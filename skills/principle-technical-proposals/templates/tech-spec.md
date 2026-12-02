@@ -1,7 +1,6 @@
 # Tech Spec: <Title>
 
-**Status:** <Draft | Ready to build | In progress | Done> · **Author:** <name> · **Date:** <YYYY-MM-DD>
-**Design doc / RFC / ADR:** <link to the aligned design this spec implements>
+**Status:** <Draft | Ready to build | In progress | Done> · **Author:** <name> · **Date:** <YYYY-MM-DD> · **Design doc / RFC / ADR:** <link to the aligned design this spec implements>
 
 ## Overview
 

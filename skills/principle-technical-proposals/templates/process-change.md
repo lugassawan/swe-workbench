@@ -1,6 +1,6 @@
 # Process Change: <Title>
 
-**Status:** <Draft | Piloting | Adopted | Reverted> · **Author:** <name> · **Date:** <YYYY-MM-DD>
+**Status:** <Draft | Piloting | Adopted | Reverted> · **Author:** <name> · **Decider:** <name> · **Date:** <YYYY-MM-DD>
 
 ## Current process
 
@@ -19,6 +19,13 @@
 <!-- The new steps, who does what, and what stops being done. -->
 
 <new steps and ownership>
+
+## Alternatives
+
+<!-- At least two, including "do nothing". Say what each costs and why it lost. -->
+
+- **Do nothing:** <consequence of keeping the current process>
+- **<alternative>:** <trade-off>
 
 ## Success metrics
 

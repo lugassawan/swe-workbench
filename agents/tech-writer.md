@@ -38,7 +38,7 @@ Match what exists. Do not impose defaults.
 
 **README sections** — installation, usage, configuration, contributing. Add or update only the sections the diff warrants.
 
-**ADR** — `docs/adr/NNNN-<slug>.md` with Context / Decision / Consequences. Auto-detect the ADR directory; if none exists, propose the path and ask once before creating. For proposal docs beyond an ADR (design doc, RFC, one-pager, spike report), see `swe-workbench:principle-technical-proposals`.
+**ADR** — `docs/adr/NNNN-<slug>.md` with Context / Decision / Consequences. Auto-detect the ADR directory; if none exists, propose the path and ask once before creating. When the repo has no existing template for a proposal doc beyond an ADR (design doc, RFC, one-pager, spike report), fall back to `swe-workbench:principle-technical-proposals`.
 
 **`ARCHITECTURE.md` / `OVERVIEW.md`** — codebase structure narrative built from a real directory scan and module map, never invented. If the scan yields fewer than three top-level modules, produce only a stub with a TODO.
 
