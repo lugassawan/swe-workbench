@@ -26,6 +26,7 @@ All `swe-workbench` principle skills available in this plugin. Use the `Skill` t
 - `swe-workbench:principle-security` — Security: trust boundaries, input validation, secrets handling, secure defaults, threat modeling.
 - `swe-workbench:principle-solid` — SOLID principles: SRP, OCP, LSP, ISP, DIP — responsibility, coupling, abstractions.
 - `swe-workbench:principle-tdd` — TDD: red-green-refactor, test-first, F.I.R.S.T., Arrange-Act-Assert.
+- `swe-workbench:principle-technical-proposals` — Technical proposal docs: design doc, RFC, ADR, one-pager, tech spec, spike report, migration plan, deprecation, build vs buy, process change; template selector.
 - `swe-workbench:principle-testing` — Testing strategy: test pyramid, doubles taxonomy, coverage-vs-confidence, mutation testing, flaky-test triage, contract testing, fixtures and builders, property-based tests.
 - `swe-workbench:principle-version-control` — Version control: atomic commits, commit-message quality, branching strategy, rebase vs merge, squash vs preserve, PR description quality.
 - `swe-workbench:principle-product-design` — UX and product design: Nielsen's 10 usability heuristics, visual hierarchy, information architecture, interaction design patterns, design-system compliance, responsive design. Accessibility/WCAG → `swe-workbench:principle-accessibility`.

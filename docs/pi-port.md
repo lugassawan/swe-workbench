@@ -111,7 +111,7 @@ golden-inventory ratchet standing in for the type safety a generation step would
   free once a contract test exists.
 - **Neutralize prose** — rewrite every skill/agent/command body to strip Claude-Code-specific tool
   names and replace them with harness-neutral placeholders. Rejected: would require touching every
-  one of the 60 skills and 22 agents for a single consumer, and would still need a translation
+  one of the 61 skills and 22 agents for a single consumer, and would still need a translation
   layer at read time for the tool names that remain — which `tool-vocab.ts`'s preamble already
   provides without any body-text rewrite.
 - **Fork the repo** — maintain a separate repo or branch with its own copies of
