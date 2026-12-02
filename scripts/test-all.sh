@@ -4,7 +4,7 @@
 #
 # Usage: scripts/test-all.sh [--workers N] [--no-lock] [pytest args or paths...]
 #   --workers N   parallel workers (default 3, or $SWE_WORKBENCH_TEST_WORKERS); 1 = serial
-#   --no-lock     skip the queue (small, bounded runs such as the pre-push subset)
+#   --no-lock     skip the queue (small, bounded runs of a few test files)
 #
 # Parallelism needs pytest-xdist (`pip install pytest-xdist`); without it the run is serial.
 # $SWE_WORKBENCH_TEST_LOCK_TIMEOUT bounds the wait for the lock (seconds, default 1800).
