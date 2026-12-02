@@ -1,5 +1,5 @@
 """Smoke harness: each skill's triggers.txt prompts must rank that skill #1
-(or within its documented sibling set) by BM25 against all 60 skill
+(or within its documented sibling set) by BM25 against all 61 skill
 descriptions. Catches description drift that would prevent auto-trigger.
 
 Run locally:   pytest tests/test_skill_triggers.py -v

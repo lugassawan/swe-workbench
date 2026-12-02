@@ -1,10 +1,10 @@
 # <Title>
 
-**Status:** <Draft | In review | Accepted | Superseded> · **Author:** <name> · **Reviewers:** <names> · **Date:** <YYYY-MM-DD>
+**Status:** <Draft | In review | Accepted | Superseded> · **Author:** <name> · **Reviewers:** <names> · **Decider:** <name> · **Date:** <YYYY-MM-DD>
 
 ## Context
 
-<!-- Background a new teammate needs: current system, the trigger for this work, links to prior discussion. Lead with the bottom line first. -->
+<!-- Background a new teammate needs: current system, the trigger for this work, links to prior discussion. State the bottom line in the first sentence. -->
 
 <background and trigger>
 

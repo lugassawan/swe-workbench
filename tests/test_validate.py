@@ -1484,7 +1484,7 @@ class TestPrincipleTechnicalProposalsSkill:
         text = path.read_text(encoding="utf-8")
         missing = [
             heading for heading in self.REQUIRED_HEADINGS[template]
-            if not re.search(rf"^#+ .*{re.escape(heading)}", text, re.IGNORECASE | re.MULTILINE)
+            if not re.search(rf"^#+\s+{re.escape(heading)}\b", text, re.IGNORECASE | re.MULTILINE)
         ]
         assert not missing, f"templates/{template}.md missing headings: {missing}"
 
