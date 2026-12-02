@@ -177,13 +177,14 @@ def test_save_to_headless_and_connector_option_shapes():
 
 
 def test_save_to_repo_folder_candidates_and_fallbacks():
-    """The repo folder search covers the known ADR/RFC folders, .adr-dir content, and the proposals fallback."""
+    """The command picks RFC and proposal folders itself; ADR folders belong to the architect's Target path."""
     section = _save_section()
-    for folder in ("docs/adr", "docs/adrs", "docs/decisions", "doc/adr", "docs/rfcs", "docs/proposals"):
+    for folder in ("docs/rfcs", "docs/proposals"):
         assert folder in section, f"{folder} must be a candidate folder"
-    assert "`.adr-dir`" in section
-    assert "one-line content" in section
     assert "new folder" in section
+    assert "use the draft's **Target path**" in section
+    for adr_folder in ("docs/adr", "docs/decisions", "doc/adr", "one-line content"):
+        assert adr_folder not in section, f"ADR folder detection must live only in the architect agent: {adr_folder}"
 
 
 def test_save_to_paths_are_absolute_and_slugs_sanitized():
@@ -227,9 +228,28 @@ def test_save_to_repo_option_dropped_when_no_git_root():
     assert re.search(r"omit the Repo option and mark Local path as recommended", section)
 
 
-def test_save_to_adr_dir_must_resolve_under_root():
-    """A repo-controlled .adr-dir cannot steer the save outside the worktree."""
-    assert re.search(r"only when it resolves under the root", _save_section())
+def test_save_to_adr_target_path_must_stay_under_root():
+    """The command enforces containment of the architect's ADR Target path; it never searches ADR folders."""
+    assert re.search(r"if the path resolves outside the root, omit the Repo option", _save_section())
+
+
+def test_architect_agent_owns_adr_dir_detection():
+    """A repo-controlled .adr-dir is read by the architect, and only honoured under the repo root."""
+    section = _section(ARCHITECT_AGENT.read_text(), "ADR numbering and location")
+    assert "`.adr-dir`" in section
+    assert "one-line content" in section
+    assert "only when it resolves under the repo root" in section
+    assert "`docs/adrs/`" in section
+
+
+def test_save_to_adr_exists_is_never_renumbered_by_the_command():
+    """An ADR's title carries its number, so an EXISTS refusal must not renumber the file alone."""
+    section = _save_section()
+    exists = section[section.index("**File already exists:**") :]
+    assert "For an ADR never renumber the file" in exists
+    assert "re-run the architect" in exists
+    assert "numbered RFC" in exists
+    assert "Never fall back to overwriting" in exists
 
 
 def test_save_to_refused_branches_do_not_contradict():

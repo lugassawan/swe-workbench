@@ -56,7 +56,7 @@ Read `templates/adr.md` from `swe-workbench:principle-technical-proposals` befor
 
 ## ADR numbering and location
 
-- **Directory** — auto-detect an existing ADR directory: `docs/adr/`, `docs/decisions/`, `doc/adr/`, `adr/`. If none exists, propose `docs/adr/` and ask once.
+- **Directory** — if an `.adr-dir` file exists, read its one-line content and use that folder, but only when it resolves under the repo root. Otherwise auto-detect an existing ADR directory: `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `doc/adr/`, `adr/`. If none exists, propose `docs/adr/` and ask once.
 - **Number** — highest existing `NNNN` + 1, zero-padded to 4 digits (`0001` when the directory is empty); if existing files use another digit width, match it. Filename `NNNN-<kebab-slug>.md`; title `ADR-NNNN: <title>`.
 - **Superseding** — name the older ADR whose Status must become "Superseded by ADR-NNNN". That edit is a required follow-up, listed under **Consequences** → Follow-ups: ADRs are immutable apart from Status.
 - **Persistence** — you have no `Write` tool. Emit the proposed target path and the full draft; do not claim the file was created.
