@@ -654,7 +654,7 @@ try {
 """
 
 
-def _run_node(driver_src, args, tmp_path_factory, *, label, env=None):
+def _run_node(driver_src, args, tmp_path_factory, *, label, env=None, timeout=30):
     if _NODE_MAJOR is None or _NODE_MAJOR < 22:
         pytest.skip("requires Node >= 22")
     driver = tmp_path_factory.mktemp(label) / "driver.mjs"
@@ -666,7 +666,7 @@ def _run_node(driver_src, args, tmp_path_factory, *, label, env=None):
         capture_output=True,
         text=True,
         env=dict(_CLEAN_ENV) if env is None else env,
-        timeout=30,
+        timeout=timeout,
     )
     assert result.returncode == 0, f"driver failed: {result.stderr}"
     return json.loads(result.stdout)
@@ -1273,13 +1273,19 @@ console.log(JSON.stringify(results));
 """
 
 
+# Each fixture command spawns the real bash guard, so one driver call runs ~20-30s on a
+# loaded macOS runner — too close to the default 30s ceiling to stay reliable.
+_BASH_FIXTURES_TIMEOUT_S = 120
+
+
 @pytest.fixture(scope="module")
 def bash_fixtures_via_adapter(tmp_path_factory):
     from pi_guard_fixtures import BASH_GUARD_FIXTURES
 
     config = {"root": str(ROOT), "cwd": str(ROOT), "commands": [cmd for cmd, _ in BASH_GUARD_FIXTURES]}
     return _run_node(
-        _BASH_FIXTURES_DRIVER, [str(GUARDS_TS), json.dumps(config)], tmp_path_factory, label="pi-bash-fixtures-driver"
+        _BASH_FIXTURES_DRIVER, [str(GUARDS_TS), json.dumps(config)], tmp_path_factory,
+        label="pi-bash-fixtures-driver", timeout=_BASH_FIXTURES_TIMEOUT_S,
     )
 
 
@@ -1301,7 +1307,7 @@ def bash_fixtures_via_adapter_by_branch(tmp_path_factory):
         config = {"root": str(ROOT), "cwd": str(repo), "commands": commands}
         results[branch] = _run_node(
             _BASH_FIXTURES_DRIVER, [str(GUARDS_TS), json.dumps(config)], tmp_path_factory,
-            label="pi-bash-fixtures-branch-driver",
+            label="pi-bash-fixtures-branch-driver", timeout=_BASH_FIXTURES_TIMEOUT_S,
         )
     return results
 
