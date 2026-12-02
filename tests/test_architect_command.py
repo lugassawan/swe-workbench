@@ -73,3 +73,141 @@ def test_architect_in_readme():
     assert "/swe-workbench:architect" in commands_line, (
         "README.md '- **Commands**' bullet must include /swe-workbench:architect"
     )
+
+
+# --- Doc type selection (--type) -------------------------------------------
+
+ARCHITECT_AGENT = ROOT / "agents" / "architect.md"
+TEMPLATES_DIR = ROOT / "skills" / "principle-technical-proposals" / "templates"
+
+DOC_TYPES = [
+    "adr", "rfc", "design-doc", "one-pager", "spike",
+    "migration", "deprecation", "build-vs-buy", "process",
+]
+TYPE_TO_TEMPLATE = {
+    "adr": "adr.md",
+    "rfc": "rfc.md",
+    "design-doc": "design-doc.md",
+    "one-pager": "one-pager.md",
+    "spike": "spike-report.md",
+    "migration": "migration-plan.md",
+    "deprecation": "deprecation.md",
+    "build-vs-buy": "build-vs-buy.md",
+    "process": "process-change.md",
+}
+
+# Preludes pinned verbatim by tests/test_validate.py; the Doc type paragraph
+# must sit between them without changing either.
+TICKET_PRELUDE_MARK = "If $ARGUMENTS contains a ticket reference"
+MODE_PRELUDE_MARK = "**Interrogation mode.**"
+
+
+def _command_text() -> str:
+    return ARCHITECT_CMD.read_text()
+
+
+def _agent_text() -> str:
+    return ARCHITECT_AGENT.read_text()
+
+
+def test_argument_hint_names_type_flag_and_all_values():
+    """argument-hint must advertise --type with every value, and still parse as strict YAML."""
+    fm = validate.parse_frontmatter(ARCHITECT_CMD, text=_command_text())
+    assert fm is not None
+    hint = fm["argument-hint"]
+    assert isinstance(hint, str), "argument-hint must parse to a string (quote it: it contains [ and <)"
+    assert "--type" in hint
+    for t in DOC_TYPES:
+        assert t in hint, f"argument-hint must list doc type {t!r}"
+    assert "--grill" in hint and "--standard" in hint
+
+
+def test_command_type_to_template_map_resolves_on_disk():
+    """Drift guard: every type -> template pair named in the command must exist in the skill."""
+    text = _command_text()
+    for doc_type, template in TYPE_TO_TEMPLATE.items():
+        assert (TEMPLATES_DIR / template).is_file(), f"template {template} missing on disk"
+        assert re.search(rf"`{re.escape(doc_type)}`\s*(?:→|->)\s*`{re.escape(template)}`", text), (
+            f"command must map `{doc_type}` → `{template}`"
+        )
+
+
+def test_command_does_not_offer_tech_spec_as_a_type():
+    """tech-spec is a build plan, not a decision; it must not be a --type value."""
+    assert "`tech-spec`" not in _command_text()
+
+
+def test_command_stops_on_unknown_type_value():
+    text = _command_text()
+    assert "unknown --type" in text
+    assert "valid:" in text
+    assert "--type=<" in text, "must accept the --type=<value> form"
+
+
+def test_command_infers_and_confirms_type_when_flag_absent():
+    text = _command_text()
+    assert 'header "Doc type"' in text
+    assert "AskUserQuestion" in text
+    assert "(Recommended)" in text
+    assert "principle-technical-proposals" in text, "inference must defer to the skill's 'Which template?' table"
+
+
+def test_command_delegates_with_doc_type_line():
+    text = _command_text()
+    assert "Doc type:" in text
+    assert "template:" in text
+
+
+def test_command_doc_type_paragraph_sits_between_the_pinned_preludes():
+    text = _command_text()
+    ticket = text.index(TICKET_PRELUDE_MARK)
+    mode = text.index(MODE_PRELUDE_MARK)
+    doc_type = text.index("**Doc type.**")
+    assert ticket < doc_type < mode, "Doc type paragraph must sit between ticket-context and interrogation mode"
+
+
+def test_command_no_longer_duplicates_the_adr_output_contract():
+    """The templates own the section list; the command must not restate the six ADR items."""
+    text = _command_text()
+    assert "Context & forcing function" not in text
+    assert "**Consequences** —" not in text
+
+
+def test_command_description_covers_more_than_adr():
+    fm = validate.parse_frontmatter(ARCHITECT_CMD, text=_command_text())
+    assert "design doc" in fm["description"].lower()
+
+
+def test_agent_reads_template_via_proposals_skill():
+    text = _agent_text()
+    assert "swe-workbench:principle-technical-proposals" in text
+    assert "templates/" in text
+    assert "Doc type:" in text
+
+
+def test_agent_defaults_to_adr_without_a_doc_type():
+    text = _agent_text()
+    assert re.search(r"[Nn]o `Doc type:`.*`adr`", text), "agent must default to adr on direct dispatch"
+
+
+def test_agent_names_shared_rigor_for_every_type():
+    text = _agent_text()
+    for term in ("Constraints", "reversibility", "Risk", "References"):
+        assert term in text, f"shared rigor must mention {term!r}"
+    assert "one-way" in text and "two-way" in text
+
+
+def test_agent_degrades_when_template_unreadable():
+    assert "unreadable" in _agent_text()
+
+
+def test_agent_scope_is_wider_than_adrs():
+    text = _agent_text()
+    assert "other proposal docs" in text
+    assert "A proposal doc without constraints" in text
+
+
+def test_architect_catalog_row_mentions_type_flag():
+    rows = [ln for ln in DOCS_CATALOG.read_text().splitlines() if ln.startswith("| `/swe-workbench:architect")]
+    assert rows, "catalog must have the architect command row"
+    assert "--type" in rows[0]

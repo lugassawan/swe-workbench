@@ -1,6 +1,6 @@
 ---
-description: Author an ADR, RFC, or cross-service contract via the architect subagent
-argument-hint: <decision question> [--grill | --standard]
+description: Author an architecture proposal doc (ADR, RFC, design doc, and more) via the architect subagent
+argument-hint: "<decision question> [--type <adr|rfc|design-doc|one-pager|spike|migration|deprecation|build-vs-buy|process>] [--grill | --standard]"
 ---
 
 <!-- swb-phase: plan -->
@@ -8,6 +8,13 @@ argument-hint: <decision question> [--grill | --standard]
 Decision: $ARGUMENTS
 
 If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context` first and prepend its structured summary to the delegation context below. Skip if $ARGUMENTS is free-text with no recognizable ref. (Trigger patterns are defined in that skill's "When to invoke" section.)
+
+**Doc type.** Resolve which proposal doc to author before the mode below, so a grill loop works toward the chosen template's sections. The type maps to a template in `swe-workbench:principle-technical-proposals`:
+
+`adr` → `adr.md`, `rfc` → `rfc.md`, `design-doc` → `design-doc.md`, `one-pager` → `one-pager.md`, `spike` → `spike-report.md`, `migration` → `migration-plan.md`, `deprecation` → `deprecation.md`, `build-vs-buy` → `build-vs-buy.md`, `process` → `process-change.md`.
+
+- **`--type <value>` or `--type=<value>` in $ARGUMENTS:** match the whole token, strip it from $ARGUMENTS, and use the value without asking. If the value is not in the list above, print `unknown --type '<value>'; valid: adr, rfc, design-doc, one-pager, spike, migration, deprecation, build-vs-buy, process` and stop.
+- **No `--type`:** infer the type whose row in that skill's "Which template?" table best matches the question; with no clear match, infer `adr`. Then ask via `AskUserQuestion` — one question, header "Doc type", the inferred type listed first and marked "(Recommended)", followed by the 2–3 next most plausible types (the tool allows at most 4 options; "Other" covers the rest). Ask in both standard and grill modes. Use the user's choice.
 
 **Interrogation mode.** Before producing anything, resolve the mode:
 
@@ -18,13 +25,6 @@ If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context`
 
 **Grill-me mode:** activate `swe-workbench:workflow-grill` and run its interrogation loop to completion (exit on shared understanding or when the user says "proceed"). Then thread the emitted `## Resolved decisions` block into the command's normal artifact/delegation step below — the same way a ticket-context summary is prepended — and continue as in standard mode.
 
-Delegate to the `swe-workbench:architect` subagent. Its output must include:
-
-1. **Decision** — one paragraph stating what was chosen and why.
-2. **Context & forcing function** — why this decision is needed now.
-3. **Options considered** — table or bullets; all four sub-fields required for each option: strengths, weaknesses, operational cost, reversibility classification (one-way / two-way door).
-4. **Consequences** — positive and negative; what becomes easier and what becomes harder or more expensive.
-5. **Open questions** — what remains undecided and why it is safe to defer.
-6. **References** — RFC numbers, prior ADRs, principle skills consulted, external standards cited.
+Delegate to the `swe-workbench:architect` subagent with `Doc type: <type> (template: <file>.md)` in the delegation context, using the resolved type and its template file from the map above. The subagent renders that template's sections plus the shared rigor (constraints, options with reversibility, at least one invalidating risk, references); the template is the only place that defines sections, so do not restate them here.
 
 **Plan output:** If you (the orchestrator) author a plan based on the subagent's response **and that plan modifies the codebase** (fix / make / implement) — whether saved to a plan file or passed to `ExitPlanMode` — first activate `swe-workbench:workflow-development` in **Mode A** and embed the rendered `## Workflow` section in the plan per `skills/workflow-development/templates/plan-workflow-section.md`. Run the skill's project-detection (`git branch -a`, `git log --oneline -20`, Makefile grep, PR-template lookup) so the placeholders are substituted from this repo, not left as `[[detect:…]]`. Skip Mode A if the plan is pure analysis, design recommendation, or any output that does not introduce file edits — the Workflow section's phases (Branch / Verify / Deliver) do not apply.
