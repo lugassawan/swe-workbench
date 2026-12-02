@@ -26,13 +26,11 @@ If you have pre-existing hooks in `.git/hooks/` or a non-default repo-local `cor
 
 | Where | What | Time |
 |---|---|---|
-| `pre-push` | `scripts/validate.sh`, shellcheck on the changed shell files, then only the test files that mention what changed (`scripts/select-tests.sh`), smallest first | bounded by a 150s budget (`SWE_WORKBENCH_PREPUSH_BUDGET`) |
+| `pre-push` | `scripts/validate.sh` + shellcheck on the changed `*.sh` and `.githooks/*` files — no tests | seconds |
 | CI (`pr.yml`) | the **full** suite on ubuntu and macOS, plus validate, shellcheck, typecheck, lockfiles, links | the merge gate |
 | `scripts/test-all.sh` | the full suite (or the paths you pass) on demand | ~2.5 min with 3 workers, ~6.5 min serial |
 
-The pre-push gate is deliberately short. `git push` opens its SSH connection *before* running the hook and holds it idle while the hook runs; GitHub closes an idle SSH session after about 6 minutes, so a gate that long dies with exit 141 even though every test passed. Files the budget left out are named in the hook output and run in CI.
-
-The hook file is shared by every worktree through the main checkout, but `scripts/select-tests.sh` and `scripts/test-all.sh` come from each branch. A branch cut before they landed gets the hook without them: it says so, asks you to merge `main`, borrows the selector from the checkout the hook lives in when it can (otherwise it falls back to just the changed `tests/test_*.py` files), and runs the selected files directly with pytest. It reports "no tests cover this change" only when a working selector selected nothing, and says "could not tell what changed" for any ref it could not diff.
+Tests run in CI or on demand via `scripts/test-all.sh`, never in the pre-push hook: `git push` holds its SSH connection idle while the hook runs, and GitHub drops an idle session after about 6 minutes. CI also shellchecks the extensionless scripts in `bin/`, which the hook does not. When the hook cannot tell what changed for a ref (no default branch to compare with), it says so, skips shellcheck for that ref and leaves it to CI.
 
 `scripts/test-all.sh` is polite on a shared machine: workers are capped (`--workers N`, default 3), the run is `nice`d, and a machine-wide lock makes concurrent worktrees queue instead of multiplying workers. Parallelism needs `pip install pytest-xdist` (optional; without it the run is serial).
 

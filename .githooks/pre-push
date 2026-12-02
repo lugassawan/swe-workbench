@@ -1,44 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Pre-push gate: validate the plugin, then run only the tests that cover what is being pushed.
-# Kept short on purpose: git holds the connection idle while this runs and GitHub drops it
-# after ~6 minutes. The full suite is CI's job (pr.yml), or on demand via scripts/test-all.sh.
+# Pre-push gate: validate the plugin and shellcheck the shell files being pushed.
+# Tests run in CI (pr.yml) or on demand via scripts/test-all.sh.
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
 bash "$REPO_ROOT/scripts/validate.sh"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "pre-push: ERROR — python3 is required to run tests. Install Python 3.12+." >&2
-  exit 1
-fi
-if ! python3 -c 'import pytest' 2>/dev/null; then
-  echo "pre-push: ERROR — pytest not installed. Run: pip install -r tests/requirements.txt" >&2
-  exit 1
-fi
-
 zero=0000000000000000000000000000000000000000
-SELECT="$REPO_ROOT/scripts/select-tests.sh"
-RUNNER="$REPO_ROOT/scripts/test-all.sh"
-
-# This hook is shared through the main checkout; the scripts belong to each branch. A branch
-# cut before they landed borrows the selector from the checkout the hook lives in.
-if [ ! -f "$SELECT" ]; then
-  hook_src=$(readlink "$0" 2>/dev/null || true)
-  case "$hook_src" in '' | /*) ;; *) hook_src="$(dirname "$0")/$hook_src" ;; esac
-  if [ -n "$hook_src" ] && [ -f "$(dirname "$hook_src")/../scripts/select-tests.sh" ]; then
-    SELECT="$(dirname "$hook_src")/../scripts/select-tests.sh"
-  fi
-fi
-have_select=0
-[ -f "$SELECT" ] && have_select=1
-have_runner=0
-[ -f "$RUNNER" ] && have_runner=1
-
-selected=""
 changed=""
 refs_seen=0
 unknown_refs=0
-selector_failed=0
 
 base_for() { # <remote sha, or $zero for a new branch> <local sha>; prints a usable base
   local base="$1"
@@ -49,31 +20,14 @@ base_for() { # <remote sha, or $zero for a new branch> <local sha>; prints a usa
 }
 
 collect() { # <remote sha, or $zero for a new branch> <local sha>
-  local base out ok=0
+  local base out
   refs_seen=$((refs_seen + 1))
   base=$(base_for "$1" "$2")
-  if [ -z "$base" ]; then
-    unknown_refs=$((unknown_refs + 1))
-    return 0
-  fi
-  # one definition of "what changed" when the selector works; plain git when it does not
-  if [ "$have_select" -eq 1 ]; then
-    out=$(bash "$SELECT" --base "$base" --head "$2" --list-changed 2>/dev/null) && ok=1
-  fi
-  if [ "$ok" -eq 0 ]; then
-    out=$(git -c core.quotePath=false diff --name-only "$base" "$2" 2>/dev/null) && ok=1
-  fi
-  if [ "$ok" -eq 0 ]; then
+  if [ -z "$base" ] || ! out=$(git -c core.quotePath=false diff --name-only "$base" "$2" 2>/dev/null); then
     unknown_refs=$((unknown_refs + 1))
     return 0
   fi
   changed="${changed}"$'\n'"${out}"
-  [ "$have_select" -eq 1 ] || return 0
-  if out=$(bash "$SELECT" --base "$base" --head "$2"); then
-    selected="${selected}"$'\n'"${out}"
-  else
-    selector_failed=1
-  fi
 }
 
 if [ -t 0 ]; then
@@ -91,7 +45,7 @@ if [ "$refs_seen" -eq 0 ]; then
   exit 0
 fi
 if [ "$unknown_refs" -gt 0 ]; then
-  echo "pre-push: could not tell what changed for ${unknown_refs} ref(s) — CI runs the full suite for those"
+  echo "pre-push: could not tell what changed for ${unknown_refs} ref(s) — shellcheck skipped for those, CI runs it"
 fi
 
 if command -v shellcheck >/dev/null 2>&1; then
@@ -103,67 +57,4 @@ if command -v shellcheck >/dev/null 2>&1; then
   if [ "${#shell_files[@]}" -gt 0 ]; then
     shellcheck -S warning "${shell_files[@]}"
   fi
-fi
-
-# Say what is missing, and fall back to running test files directly with pytest.
-direct=0
-changed_tests() { printf '%s\n' "$changed" | grep -E '^tests/test_[^/]+\.py$' || true; }
-if [ "$have_select" -eq 0 ]; then
-  echo "pre-push: this branch predates scripts/select-tests.sh and scripts/test-all.sh — merge main to get the bounded gate; running only the changed test files for now"
-  direct=1
-  selected=$(changed_tests)
-else
-  # independent conditions: a missing runner must not hide a failing selector
-  if [ "$have_runner" -eq 0 ]; then
-    echo "pre-push: this branch predates scripts/test-all.sh — merge main to get the capped runner; running the selected test files directly for now"
-    direct=1
-  fi
-  if [ "$selector_failed" -eq 1 ]; then
-    echo "pre-push: test selection failed — running the selected and the changed test files directly"
-    direct=1
-    selected="${selected}"$'\n'"$(changed_tests)"
-  fi
-fi
-
-test_files=()
-while IFS= read -r f; do
-  [ -n "$f" ] && [ -f "$REPO_ROOT/$f" ] && test_files+=("$f")
-done < <(printf '%s\n' "$selected" | sed '/^$/d' | sort -u)
-
-if [ "${#test_files[@]}" -eq 0 ]; then
-  if [ "$unknown_refs" -gt 0 ]; then
-    exit 0 # already said what could not be checked
-  elif [ "$direct" -eq 1 ]; then
-    echo "pre-push: no changed test files to run — CI runs the full suite"
-  else
-    echo "pre-push: no tests cover this change — CI runs the full suite"
-  fi
-  exit 0
-fi
-
-run_file() {
-  if [ "$direct" -eq 1 ]; then
-    python3 -m pytest -q "$1"
-  else
-    bash "$RUNNER" --no-lock "$1"
-  fi
-}
-
-# Smallest files first, and no new file is started once the budget is spent: the gate's
-# length is bounded however broad the change. Skipped files are named; CI runs them.
-budget="${SWE_WORKBENCH_PREPUSH_BUDGET:-150}"
-echo "pre-push: running ${#test_files[@]} test file(s), ${budget}s budget; CI runs the full suite"
-cd "$REPO_ROOT"
-started=$(date +%s)
-skipped=()
-while IFS= read -r f; do
-  if [ $(($(date +%s) - started)) -ge "$budget" ]; then
-    skipped+=("$f")
-    continue
-  fi
-  run_file "$f" || exit $?
-done < <(ls -rS "${test_files[@]}")
-
-if [ "${#skipped[@]}" -gt 0 ]; then
-  echo "pre-push: budget spent — left to CI: ${skipped[*]}"
 fi
