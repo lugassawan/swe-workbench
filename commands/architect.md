@@ -1,6 +1,6 @@
 ---
-description: Author an ADR, RFC, or cross-service contract via the architect subagent
-argument-hint: <decision question> [--grill | --standard]
+description: Author an architecture proposal doc (ADR, RFC, design doc, and more) via the architect subagent
+argument-hint: "<decision question> [--type <adr|rfc|design-doc|one-pager|spike|migration|deprecation|build-vs-buy|process>] [--grill | --standard]"
 ---
 
 <!-- swb-phase: plan -->
@@ -8,6 +8,14 @@ argument-hint: <decision question> [--grill | --standard]
 Decision: $ARGUMENTS
 
 If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context` first and prepend its structured summary to the delegation context below. Skip if $ARGUMENTS is free-text with no recognizable ref. (Trigger patterns are defined in that skill's "When to invoke" section.)
+
+**Doc type.** Resolve which proposal doc to author before the mode below, so a grill loop works toward the chosen template's sections. The type maps to a template in `swe-workbench:principle-technical-proposals`:
+
+`adr` → `adr.md`, `rfc` → `rfc.md`, `design-doc` → `design-doc.md`, `one-pager` → `one-pager.md`, `spike` → `spike-report.md`, `migration` → `migration-plan.md`, `deprecation` → `deprecation.md`, `build-vs-buy` → `build-vs-buy.md`, `process` → `process-change.md`.
+
+- **`--type <value>` or `--type=<value>` in $ARGUMENTS:** match the flag as a whole token (`--typeahead` is not it). Remove the flag and its single value token (or the one `--type=<value>` token) from $ARGUMENTS, and use the value, exactly as written and case-sensitive, without asking. If the value is not in the list above, is missing (`--type` last, or followed by another `--` flag), or `--type` appears more than once, print `unknown --type '<value>'; valid: adr, rfc, design-doc, one-pager, spike, migration, deprecation, build-vs-buy, process` and stop.
+- **No `--type`:** invoke `swe-workbench:principle-technical-proposals` via `Skill` and infer the type whose row in its "Which template?" table best matches the question. Ignore the `tech-spec.md` row, which is not a doc type; with no clear match, infer `adr`. Then ask via `AskUserQuestion` — one question, header "Doc type", the inferred type listed first and marked "(Recommended)", followed by the 2–3 next most plausible types (the tool allows at most 4 options; "Other" covers the rest). Ask in both standard and grill modes. Use the user's choice; if a free-text "Other" answer is not in the list above, re-ask once, then fall back to the inferred type.
+- **Grill mode:** pass the resolved type and its template name to `swe-workbench:workflow-grill` as context, so its questions work toward that template's sections.
 
 **Interrogation mode.** Before producing anything, resolve the mode:
 
@@ -18,21 +26,14 @@ If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context`
 
 **Grill-me mode:** activate `swe-workbench:workflow-grill` and run its interrogation loop to completion (exit on shared understanding or when the user says "proceed"). Then thread the emitted `## Resolved decisions` block into the command's normal artifact/delegation step below — the same way a ticket-context summary is prepended — and continue as in standard mode.
 
-Delegate to the `swe-workbench:architect` subagent. Its output must include:
-
-1. **Decision** — one paragraph stating what was chosen and why.
-2. **Context & forcing function** — why this decision is needed now.
-3. **Options considered** — table or bullets; all four sub-fields required for each option: strengths, weaknesses, operational cost, reversibility classification (one-way / two-way door).
-4. **Consequences** — positive and negative; what becomes easier and what becomes harder or more expensive.
-5. **Open questions** — what remains undecided and why it is safe to defer.
-6. **References** — RFC numbers, prior ADRs, principle skills consulted, external standards cited.
+Delegate to the `swe-workbench:architect` subagent with `Doc type: <type> (template: <file>.md)` in the delegation context, using the resolved type and its template file from the map above (the templates live under `templates/` in `swe-workbench:principle-technical-proposals`, for example `templates/adr.md`). The subagent renders that template's sections plus the shared rigor (constraints, options with reversibility, at least one invalidating risk, references); the template is the only place that defines sections, so do not restate them here. For `adr` the response also carries a proposed target path. The subagent has no `Write` tool: it drafts and proposes the path but does not create the file, so present both to the user and do not report the ADR as saved.
 
 **Save the doc.** The subagent only drafts; you place the doc. Do this after the draft comes back, on every run — the destination is asked every run and never persisted or remembered between runs.
 
 1. **Preview first.** Print the subagent's full draft. Nothing is written before the user has seen it. The doc is the artifact body only: strip the trailing `SWB-CANARIES-APPLIED:` line and any preamble before previewing, and save exactly that stripped text. Keep the stripped draft in the chat so a later save needs no new architect dispatch.
 2. **Find the repo folder** (before asking). Root = `git rev-parse --show-toplevel`, so the path stays inside the current worktree. If it fails (not a git repo, bare repo), omit the Repo option and mark Local path as recommended. Glob for `docs/adr`, `docs/adrs`, `docs/decisions`, `doc/adr` and `docs/rfcs`; if an `.adr-dir` file exists, read its one-line content and use that folder as the ADR folder, but only when it resolves under the root (otherwise ignore it). Pick the folder by the shape of the doc:
-   - **ADR:** `.adr-dir`'s folder, else the first match above, else `docs/adr`; filename the next `NNNN-<slug>.md`, matching the width and prefix of existing files (`0001` in a new folder).
-   - **RFC:** `docs/rfcs/`, numbered the same way when existing files are numbered.
+   - **ADR:** use the draft's **Target path**; the architect owns the folder and numbering. If that path falls outside the root, or `.adr-dir` names another folder under the root, swap in that folder and keep the filename.
+   - **RFC:** `docs/rfcs/`; when the existing files there are numbered, take the next free number in their width and prefix.
    - **Other shapes** from `swe-workbench:principle-technical-proposals`: an existing matching folder (`docs/design`, `docs/proposals`, …), otherwise `docs/proposals/<slug>.md`.
 
    The slug comes from the Decision line or title, slugified to `[a-z0-9-]` with no path separators and at most about 60 characters; the final absolute path must sit inside the chosen folder. If the folder does not exist, say "new folder" in the option. An existing file is never overwritten, whatever the doc shape (ADRs are immutable).

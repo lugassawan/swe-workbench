@@ -1424,7 +1424,8 @@ class TestPrincipleTechnicalProposalsSkill:
             "Risks", "Rollout", "Open questions",
         ],
         "rfc": [
-            "Summary", "Motivation", "Detailed design", "Drawbacks",
+            "Summary", "Motivation", "Goals", "Non-goals", "Detailed design",
+            "Rollout and rollback", "Drawbacks",
             "Alternatives", "Unresolved questions", "Approvers", "Comment deadline",
         ],
         "adr": [
