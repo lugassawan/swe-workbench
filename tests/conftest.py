@@ -1,10 +1,30 @@
 import os
+import shutil
 import subprocess
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
 import pytest
+
+
+def real_tool_path(name: str) -> str:
+    """Resolve `name` to a real binary, skipping version-manager shim dirs.
+
+    A test that writes a PATH-prepended wrapper which `exec`s `shutil.which(name)`
+    loops forever when that result is a mise/asdf/pyenv shim for a tool the
+    manager does not actually own: the shim falls back to the next `name` on PATH,
+    which is the wrapper itself. Resolve past shim dirs so wrappers exec a real binary.
+    """
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or os.path.basename(entry.rstrip("/")) == "shims":
+            continue
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which(name)
+    assert found, f"{name} must be installed"
+    return found
 
 # _CLEAN_ENV: subprocess-safe environment for tests that spawn git or bash.
 #

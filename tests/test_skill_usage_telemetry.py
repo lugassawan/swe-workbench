@@ -7,14 +7,13 @@ tree via CLAUDE_PLUGIN_ROOT.
 import datetime
 import json
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from conftest import _CLEAN_ENV
+from conftest import _CLEAN_ENV, real_tool_path
 
 ROOT = Path(__file__).parent.parent
 RECORD_SH = ROOT / "hooks" / "skill_usage_record.sh"
@@ -506,8 +505,7 @@ class TestFlushHook:
         # Inject a jq shim that exits 1 when called with -Rs (the encode flag).
         fake_bin = tmp_path / "fake-bin"
         fake_bin.mkdir()
-        real_jq = shutil.which("jq")
-        assert real_jq is not None, "jq must be installed for this test"
+        real_jq = real_tool_path("jq")
         shim = fake_bin / "jq"
         shim.write_text(
             f"#!/usr/bin/env bash\n"
