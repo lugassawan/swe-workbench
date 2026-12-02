@@ -47,7 +47,6 @@ def repo(tmp_path):
     _write(root, "scripts/alpha.sh", "#!/bin/bash\necho alpha\n")
     _write(root, "scripts/gamma.sh", "#!/bin/bash\necho gamma\n")
     _write(root, "tests/test_alpha.py", PASSING_TEST)
-    _write(root, "bin/beta-tool", "#!/bin/bash\n")
     _write(root, "notes.txt", "unrelated\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "base")
@@ -55,9 +54,11 @@ def repo(tmp_path):
     return root
 
 
-def _commit(repo: Path, *paths: str, text: str = "changed\n") -> str:
+def _commit(repo: Path, *paths: str, text: str = "changed\n", delete: bool = False) -> str:
     for rel in paths:
-        if rel.endswith(".sh") or rel.startswith(("bin/", ".githooks/")):
+        if delete:
+            _git(repo, "rm", "-q", rel)
+        elif rel.endswith(".sh") or rel.startswith(".githooks/"):
             _write(repo, rel, "#!/bin/bash\necho changed\n")
         else:
             _write(repo, rel, text)
@@ -239,15 +240,18 @@ def shellcheck(tmp_path):
         def called(self) -> bool:
             return out.exists()
 
+        def options(self) -> list[str]:
+            """The non-path arguments of every call (shellcheck's own flags)."""
+            lines = out.read_text().split() if out.exists() else []
+            return [a for a in lines if not a.startswith("/")]
+
     return Shellcheck()
 
 
 def _push(repo: Path, *lines: str, **env: str):
-    # nested pytest runs must not inherit an outer xdist worker's identity
-    base = {k: v for k, v in _CLEAN_ENV.items() if not k.startswith("PYTEST_XDIST")}
     return subprocess.run(
         ["bash", str(repo / ".githooks" / "pre-push")],
-        cwd=repo, env={**base, **env}, input="\n".join(lines) + "\n",
+        cwd=repo, env={**_CLEAN_ENV, **env}, input="\n".join(lines) + "\n",
         capture_output=True, text=True, timeout=60,
     )  # fmt: skip
 
@@ -262,7 +266,7 @@ def _update(head: str, remote: str) -> str:
     return f"refs/heads/feature {head} refs/heads/feature {remote}"
 
 
-class TestPrePushHook:
+class TestPrePushGate:
     def test_a_failing_validate_fails_the_push(self, hook_repo, shellcheck):
         _write(hook_repo, "scripts/validate.sh", "#!/bin/bash\nexit 1\n")
         head = _commit(hook_repo, "scripts/alpha.sh")
@@ -326,6 +330,49 @@ class TestPrePushHook:
         assert "could not tell what changed" in done.stdout
         assert "shellcheck" in done.stdout
         assert not shellcheck.called()
+
+    def test_shellcheck_runs_at_warning_severity(self, hook_repo, shellcheck):
+        head = _commit(hook_repo, "scripts/alpha.sh")
+        done = _push(hook_repo, _update(head, ZERO), **shellcheck.env)
+        assert done.returncode == 0, done.stderr
+        assert shellcheck.options() == ["-S", "warning"]
+
+    def test_a_deleted_shell_file_is_not_handed_to_shellcheck(self, hook_repo, shellcheck):
+        _commit(hook_repo, "scripts/gamma.sh", delete=True)
+        head = _commit(hook_repo, "scripts/alpha.sh")
+        done = _push(hook_repo, _update(head, ZERO), **shellcheck.env)
+        assert done.returncode == 0, done.stderr
+        assert shellcheck.checked(hook_repo) == ["scripts/alpha.sh"]
+
+    def test_every_pushed_branch_is_checked(self, hook_repo, shellcheck):
+        remote = _git(hook_repo, "rev-parse", "main")
+        first = _commit(hook_repo, "scripts/alpha.sh")
+        _git(hook_repo, "branch", "other", first)
+        _git(hook_repo, "switch", "-q", "other")
+        second = _commit(hook_repo, "scripts/gamma.sh")
+        done = _push(
+            hook_repo,
+            f"refs/heads/feature {first} refs/heads/feature {remote}",
+            f"refs/heads/other {second} refs/heads/other {first}",
+            **shellcheck.env,
+        )
+        assert done.returncode == 0, done.stderr
+        assert shellcheck.checked(hook_repo) == ["scripts/alpha.sh", "scripts/gamma.sh"]
+
+    def test_one_unreadable_branch_does_not_hide_the_others(self, hook_repo, shellcheck):
+        remote = _git(hook_repo, "rev-parse", "main")
+        head = _commit(hook_repo, "scripts/alpha.sh")
+        empty_tree = _git(hook_repo, "hash-object", "-t", "tree", "-w", "/dev/null")
+        orphan = _git(hook_repo, "commit-tree", "-m", "unrelated", empty_tree)
+        done = _push(
+            hook_repo,
+            f"refs/heads/feature {head} refs/heads/feature {remote}",
+            f"refs/heads/orphan {orphan} refs/heads/orphan {ZERO}",
+            **shellcheck.env,
+        )
+        assert done.returncode == 0, done.stderr
+        assert "could not tell what changed for 1 ref(s)" in done.stdout
+        assert shellcheck.checked(hook_repo) == ["scripts/alpha.sh"]
 
     def test_the_hook_runs_no_tests(self):
         code = [

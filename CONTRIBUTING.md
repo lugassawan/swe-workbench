@@ -26,11 +26,11 @@ If you have pre-existing hooks in `.git/hooks/` or a non-default repo-local `cor
 
 | Where | What | Time |
 |---|---|---|
-| `pre-push` | `scripts/validate.sh` + shellcheck on the changed shell files — no tests | seconds |
+| `pre-push` | `scripts/validate.sh` + shellcheck on the changed `*.sh` and `.githooks/*` files — no tests | seconds |
 | CI (`pr.yml`) | the **full** suite on ubuntu and macOS, plus validate, shellcheck, typecheck, lockfiles, links | the merge gate |
 | `scripts/test-all.sh` | the full suite (or the paths you pass) on demand | ~2.5 min with 3 workers, ~6.5 min serial |
 
-Tests run in CI or on demand via `scripts/test-all.sh`, never in the pre-push hook. When the hook cannot tell what changed for a ref (no default branch to compare with), it says so, skips shellcheck for that ref and leaves it to CI.
+Tests run in CI or on demand via `scripts/test-all.sh`, never in the pre-push hook: `git push` holds its SSH connection idle while the hook runs, and GitHub drops an idle session after about 6 minutes. CI also shellchecks the extensionless scripts in `bin/`, which the hook does not. When the hook cannot tell what changed for a ref (no default branch to compare with), it says so, skips shellcheck for that ref and leaves it to CI.
 
 `scripts/test-all.sh` is polite on a shared machine: workers are capped (`--workers N`, default 3), the run is `nice`d, and a machine-wide lock makes concurrent worktrees queue instead of multiplying workers. Parallelism needs `pip install pytest-xdist` (optional; without it the run is serial).
 
