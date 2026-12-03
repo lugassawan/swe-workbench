@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
-
+import yaml
 from test_bin_scripts import SCRIPTS
 
 ROOT = Path(__file__).parent.parent
@@ -66,6 +66,16 @@ def test_shellcheck_auto_discovery_preconditions(path: Path, interp: str | None)
     ), (
         f"{rel}: shebang {first_line!r} matches neither the action's family "
         f"({SHEBANG_RE.pattern!r}) nor the python3 exemption — silently unlinted"
+    )
+
+
+def test_shellcheck_uses_an_explicit_release_version() -> None:
+    workflow = yaml.safe_load(PR_YML.read_text())
+    steps = workflow["jobs"]["shellcheck"]["steps"]
+    action = next(step for step in steps if PINNED_ACTION in step.get("uses", ""))
+    version = action.get("with", {}).get("version", "")
+    assert isinstance(version, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version), (
+        "Pin ShellCheck to a concrete release so new upstream warnings do not break CI unexpectedly"
     )
 
 
