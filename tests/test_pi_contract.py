@@ -2679,3 +2679,32 @@ def test_exclude_tools_structurally_prevents_task_tool_activation(tmp_path_facto
 
     excluded = run_probe(exclude=True)
     assert "task" not in excluded, f"--exclude-tools task,subagent failed to exclude task: {excluded}"
+
+
+PI_DURABLE_PACKAGE = "@earendil-works/pi-durable"
+
+
+def _package_json():
+    return json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+
+
+def test_pi_durable_is_pinned_exactly_in_every_site():
+    """pi-durable is experimental and breaks between releases, so unlike the host SDK peers it
+    gets no range at all: one exact version in devDependencies, the optional peer, and the
+    constant the lazy loader checks at runtime."""
+    pkg = _package_json()
+    pin = pkg["devDependencies"][PI_DURABLE_PACKAGE]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pin), f"expected an exact X.Y.Z pin, got {pin!r}"
+    assert pkg["peerDependencies"][PI_DURABLE_PACKAGE] == pin
+    assert pkg["peerDependenciesMeta"][PI_DURABLE_PACKAGE]["optional"] is True
+    assert pin == pkg["devDependencies"]["@earendil-works/pi-coding-agent"], (
+        "pi-durable ships lockstep with the host SDK; a divergent pin runs an untested pairing"
+    )
+
+
+def test_pi_durable_installed_version_matches_pin():
+    manifest = ROOT / "node_modules" / "@earendil-works" / "pi-durable" / "package.json"
+    if not manifest.exists():
+        pytest.skip("node_modules not installed")
+    installed = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    assert installed == _package_json()["devDependencies"][PI_DURABLE_PACKAGE]

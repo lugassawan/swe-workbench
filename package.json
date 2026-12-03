@@ -28,16 +28,21 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0 <2",
+    "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-tui": ">=1.7.0 <2"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-durable": {
       "optional": true
     },
     "@earendil-works/pi-tui": {
