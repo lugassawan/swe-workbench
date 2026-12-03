@@ -294,8 +294,10 @@ with the rest of the transcript.
   followed by `--continue`, the `/swe-workbench-tasks` command and the headless refusal.
 - A real provider (`anthropic/claude-haiku-5-5`): foreground, background, and `kill -9` then resume.
   The resumed parent kept working although its original `task` call had no result.
-- Not exercised: Esc in the interactive TUI (abort was sent over RPC mode), a background task
-  actually running past 15 minutes (tested with a shortened limit), and other providers.
+- The same scripted model in the interactive terminal UI: Esc aborted two parallel foreground
+  tasks and left a background task to finish. A background task also ran for 16 minutes while the
+  parent kept working.
+- Not exercised: providers other than the one above, and a real model in the interactive UI.
 
 ### Why defer, and what would change it
 
