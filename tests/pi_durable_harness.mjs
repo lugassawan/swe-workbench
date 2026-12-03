@@ -12,14 +12,18 @@ import { pathToFileURL } from "node:url";
 export async function fixture(config, overrides = {}) {
   const load = (path) => import(pathToFileURL(path).href);
   const faux = await load(join(config.repo, "node_modules/@earendil-works/pi-ai/dist/providers/faux.js"));
-  const provider = faux.fauxProvider();
+  const provider = faux.fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
   const seenKeys = new Set();
+  const requests = [];
+  // Auth is per model, as with a models.json entry that sets its own headers or base URL.
+  const keyFor = (model) => `${config.credential}:${model.id}`;
 
   const textOf = (content) =>
     typeof content === "string" ? content : (content ?? []).map((block) => block.text ?? "").join("");
 
-  const respond = (context, options) => {
+  const respond = (context, options, _state, requested) => {
     seenKeys.add(options?.apiKey);
+    requests.push({ model: requested.id, matches: options?.apiKey === keyFor(requested) });
     const prompt = textOf(context.messages.find((message) => message.role === "user")?.content);
     const last = context.messages.at(-1);
     if (prompt === "boom") return faux.fauxAssistantMessage("", { stopReason: "error", errorMessage: "faux exploded" });
@@ -52,9 +56,11 @@ export async function fixture(config, overrides = {}) {
       getSessionFile: () => sessionFile,
     },
     modelRegistry: {
-      find: (providerId, modelId) => (providerId === model.provider && modelId === model.id ? model : undefined),
+      find: (providerId, modelId) => (providerId === model.provider ? provider.getModel(modelId) : undefined),
       getProvider: (providerId) => (providerId === model.provider ? provider.provider : undefined),
-      getApiKeyAndHeaders: async () => ({ ok: true, apiKey: config.credential }),
+      getApiKeyAndHeaders: async (requested) => ({ ok: true, apiKey: keyFor(requested) }),
+      streamSimple: (requested, context, options) =>
+        provider.provider.streamSimple(requested, context, { ...options, apiKey: keyFor(requested) }),
       getAvailable: () => [model],
     },
   };
@@ -75,7 +81,7 @@ export async function fixture(config, overrides = {}) {
   });
   const call = () => ({ toolCallId: `call-${++calls}`, ctx, agent: "reviewer", outputCapChars: 1000 });
 
-  return { engine, ctx, input, call, notices, seenKeys, model };
+  return { engine, ctx, input, call, notices, seenKeys, requests, model };
 }
 
 /** Every byte the engine left on disk, as one string. */

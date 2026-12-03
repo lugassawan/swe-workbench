@@ -446,7 +446,7 @@ def test_dispatch_answers_with_usage_and_persists_no_credential(tmp_path):
     out, _, _ = _engine_run(
         tmp_path,
         """
-const { engine, input, call, seenKeys } = await fixture(config);
+const { engine, input, call, seenKeys, requests } = await fixture(config);
 const result = await engine.dispatch(input("say:final answer"), call());
 out.text = result.text;
 out.usage = result.usage.totalTokens;
@@ -456,7 +456,7 @@ out.keys = [...seenKeys];
 const disk = diskContents(config.agentDir);
 out.persistedPrompt = disk.includes("say:final answer");
 out.leaked = disk.includes(config.credential);
-out.keyUsed = out.keys.length === 1 && out.keys[0] === config.credential;
+out.keyUsed = requests.length > 0 && requests.every((request) => request.matches);
 """,
     )
     assert out["text"] == "final answer"
@@ -464,6 +464,23 @@ out.keyUsed = out.keys.length === 1 && out.keys[0] === config.credential;
     assert out["keyUsed"], "the key on the request must come from Pi's registry"
     assert out["persistedPrompt"], "sanity: the grep really reads the stored conversation"
     assert out["leaked"] is False
+
+
+@requires_node
+def test_each_request_is_authenticated_for_the_model_it_uses(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call, requests } = await fixture(config);
+for (const id of ["faux-1", "faux-2", "faux-1"]) {
+  await engine.dispatch(input("say:ok", { model: `faux/${id}` }), call());
+}
+out.requests = requests;
+await engine.close();
+""",
+    )
+    assert [request["model"] for request in out["requests"]] == ["faux-1", "faux-2", "faux-1"]
+    assert all(request["matches"] for request in out["requests"]), out["requests"]
 
 
 @requires_node

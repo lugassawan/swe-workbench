@@ -1,8 +1,8 @@
 /**
  * A pi-ai `Models` holding only the providers a dispatch resolved to.
  *
- * Credentials are asked from Pi's model registry at request time and handed straight to the
- * request, so no key is ever part of anything the durable engine stores.
+ * Every request is handed to Pi's model registry, which authenticates it for the exact model
+ * being called. This adapter never holds a key, so none can reach what the engine stores.
  */
 import type { Api, Model, MutableModels, Provider } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -19,31 +19,15 @@ export function createModelBridge(sdk: DurableSdk, registry: () => Registry): Mo
   const models = sdk.ai.createModels();
   const known = new Map<string, Map<string, Model<Api>>>();
 
-  const upstream = (providerId: string): Provider => {
-    const provider = registry().getProvider(providerId);
-    if (!provider) throw new Error(`task: provider ${providerId} is not available to this Pi session`);
-    return provider as unknown as Provider;
-  };
-
   const bridged = (providerId: string, entries: Map<string, Model<Api>>): Provider => ({
     id: providerId,
-    name: upstream(providerId).name,
-    auth: {
-      apiKey: {
-        name: `${providerId} (resolved by Pi)`,
-        async resolve() {
-          const model = [...entries.values()].at(-1);
-          if (!model) return undefined;
-          const resolved = await registry().getApiKeyAndHeaders(model as never);
-          if (!resolved.ok) throw new Error(resolved.error);
-          const { apiKey, headers, baseUrl, env } = resolved;
-          return { auth: { apiKey, headers, baseUrl }, env, source: "Pi" };
-        },
-      },
-    },
+    name: providerId,
+    // "Configured, with nothing to add": the real credentials are resolved per request below.
+    // Resolving them here would not know which model is being called.
+    auth: { apiKey: { name: `${providerId} (authenticated by Pi)`, resolve: async () => ({ auth: {}, source: "Pi" }) } },
     getModels: () => [...entries.values()],
-    stream: (model, transcript, options) => upstream(providerId).stream(model, transcript, options),
-    streamSimple: (model, transcript, options) => upstream(providerId).streamSimple(model, transcript, options),
+    stream: (model, transcript, options) => registry().stream(model as never, transcript, options as never),
+    streamSimple: (model, transcript, options) => registry().streamSimple(model as never, transcript, options),
   });
 
   return {
