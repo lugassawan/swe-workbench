@@ -13,7 +13,9 @@ from validate import ROOT
 
 DOC = ROOT / "docs" / "environment-variables.md"
 SCAN_DIRS = (
+    "agents",
     "bin",
+    "commands",
     "hooks",
     "pi",
     "scripts",
@@ -73,10 +75,18 @@ def test_every_prefixed_key_in_code_is_documented():
     )
 
 
-def test_every_documented_prefixed_key_still_exists_in_code():
-    prefixed = {key for key in _documented_keys() if TOKEN_RE.fullmatch(key)}
-    stale = sorted(prefixed - _tokens_in_sources().keys())
-    assert not stale, f"documented keys no source uses any more: {stale}"
+def test_every_prefixed_name_on_the_page_still_exists_in_code():
+    _documented_keys()  # fails cleanly when the page is missing
+    named = set(TOKEN_RE.findall(DOC.read_text(encoding="utf-8")))
+    stale = sorted(named - _tokens_in_sources().keys())
+    assert not stale, f"names on the page that no source uses any more: {stale}"
+
+
+def test_names_that_are_not_settings_are_explained_on_the_page():
+    _documented_keys()  # fails cleanly when the page is missing
+    named = set(TOKEN_RE.findall(DOC.read_text(encoding="utf-8")))
+    unexplained = sorted(NOT_ENV.keys() - named)
+    assert not unexplained, f"NOT_ENV names the page never explains: {unexplained}"
 
 
 def test_not_env_allowlist_has_no_dead_entries():
