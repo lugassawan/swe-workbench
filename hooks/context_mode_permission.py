@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Conservative classifier for context-mode shell approval."""
 
+import json
+import os
 import re
+import sys
+
+TOOL = "mcp__plugin_context-mode_context-mode__ctx_execute"
+OPT_IN = "SWE_WORKBENCH_CONTEXT_MODE_READONLY"
+REQUEST_LIMIT = 256 * 1024
+CODE_LIMIT = 64 * 1024
 
 
 class UnsafeShell(Exception):
@@ -222,3 +230,81 @@ def is_read_only_shell(code: str) -> bool:
         return all(is_read_only_command(command) for command in parse_commands(code))
     except UnsafeShell:
         return False
+
+
+def approves(request: object) -> bool:
+    if not isinstance(request, dict):
+        return False
+    if (
+        request.get("hook_event_name") != "PermissionRequest"
+        or request.get("permission_mode") != "plan"
+        or request.get("tool_name") != TOOL
+    ):
+        return False
+    params = request.get("tool_input")
+    if not isinstance(params, dict) or set(params) - {
+        "language",
+        "code",
+        "intent",
+        "timeoutMs",
+        "summary",
+        "background",
+    }:
+        return False
+    code = params.get("code")
+    if (
+        params.get("language") != "shell"
+        or not isinstance(code, str)
+        or not code
+        or len(code.encode("utf-8")) > CODE_LIMIT
+    ):
+        return False
+    if "intent" in params and not isinstance(params["intent"], str):
+        return False
+    if "summary" in params and type(params["summary"]) is not bool:
+        return False
+    if "background" in params and params["background"] is not False:
+        return False
+    if "timeoutMs" in params and (
+        type(params["timeoutMs"]) is not int or not 1 <= params["timeoutMs"] <= 600000
+    ):
+        return False
+    return is_read_only_shell(code)
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError("invalid constant")
+
+
+def main() -> int:
+    if os.environ.get(OPT_IN) != "1" or sys.platform not in {"darwin", "linux"}:
+        return 0
+    try:
+        raw = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+        if len(raw) > REQUEST_LIMIT:
+            return 0
+        request = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+        if approves(request):
+            print(
+                '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+            )
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

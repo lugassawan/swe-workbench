@@ -1,9 +1,13 @@
 """Tests for the opt-in context-mode permission hook."""
 
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from conftest import _CLEAN_ENV
 
 HOOK_PATH = Path(__file__).resolve().parents[1] / "hooks" / "context_mode_permission.py"
 spec = importlib.util.spec_from_file_location("context_mode_permission", HOOK_PATH)
@@ -124,3 +128,151 @@ def test_lexer_rejects_uncertain_syntax(code):
 )
 def test_policy(code, expected):
     assert hook.is_read_only_shell(code) is expected
+
+
+TOOL = "mcp__plugin_context-mode_context-mode__ctx_execute"
+OPT_IN = "SWE_WORKBENCH_CONTEXT_MODE_READONLY"
+ALLOW = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n'
+
+
+def request():
+    return {
+        "hook_event_name": "PermissionRequest",
+        "permission_mode": "plan",
+        "tool_name": TOOL,
+        "tool_input": {"language": "shell", "code": "/bin/ls -la"},
+    }
+
+
+def run_hook(payload, enabled="1", env_extra=None):
+    env = dict(_CLEAN_ENV)
+    env.pop(OPT_IN, None)
+    if enabled is not None:
+        env[OPT_IN] = enabled
+    if env_extra:
+        env.update(env_extra)
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        input=payload,
+        capture_output=True,
+        env=env,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert result.stderr == b""
+    return result.stdout.decode()
+
+
+def encode(value):
+    return json.dumps(value).encode()
+
+
+@pytest.mark.parametrize(
+    "enabled, expected", [("1", ALLOW), (None, ""), ("", ""), ("0", ""), ("true", "")]
+)
+def test_opt_in_hook(enabled, expected):
+    assert run_hook(encode(request()), enabled) == expected
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"hook_event_name": "PreToolUse"},
+        {"permission_mode": "default"},
+        {"tool_name": "Bash"},
+        {"tool_input": []},
+        {"tool_input": None},
+        {"tool_input": {"language": "python", "code": "/bin/ls"}},
+        {"tool_input": {"language": "shell", "code": ["/bin/ls"]}},
+        {"tool_input": {"language": "shell", "code": "echo $(id)"}},
+        {"tool_input": {"language": "shell", "code": ""}},
+    ],
+)
+def test_request_invalid_envelope(updates):
+    data = request()
+    data.update(updates)
+    assert run_hook(encode(data)) == ""
+
+
+@pytest.mark.parametrize(
+    "key,value,allowed",
+    [
+        ("background", False, True),
+        ("background", True, False),
+        ("background", 0, False),
+        ("background", "false", False),
+        ("intent", "search", True),
+        ("intent", None, False),
+        ("summary", True, True),
+        ("summary", 1, False),
+        ("timeoutMs", 1, True),
+        ("timeoutMs", 600000, True),
+        ("timeoutMs", True, False),
+        ("timeoutMs", 0, False),
+        ("timeoutMs", 600001, False),
+        ("timeoutMs", 1.5, False),
+        ("file", "/tmp/x", False),
+        ("unknown", "x", False),
+    ],
+)
+def test_request_optional_fields(key, value, allowed):
+    data = request()
+    data["tool_input"][key] = value
+    assert run_hook(encode(data)) == (ALLOW if allowed else "")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"",
+        b"not json",
+        b"\xff",
+        b"[]",
+        b"null",
+        b'{"a":NaN}',
+        b'{"permission_mode":"plan","permission_mode":"default"}',
+        b'{"tool_input":{"code":"x","code":"y"}}',
+        b"[" * 2000 + b"]" * 2000,
+        b" " * (256 * 1024 + 1),
+    ],
+)
+def test_hook_malformed_request(payload):
+    assert run_hook(payload) == ""
+
+
+def test_request_code_size_boundaries():
+    data = request()
+    data["tool_input"]["code"] = "echo " + "a" * (64 * 1024 - 5)
+    assert run_hook(encode(data)) == ALLOW
+    data["tool_input"]["code"] += "a"
+    assert run_hook(encode(data)) == ""
+
+
+def test_hook_does_not_probe_path(tmp_path):
+    fake = tmp_path / "grep"
+    marker = tmp_path / "ran"
+    fake.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    fake.chmod(0o755)
+    data = request()
+    data["tool_input"]["code"] = "grep foo file"
+    assert run_hook(encode(data), env_extra={"PATH": str(tmp_path)}) == ""
+    data["tool_input"]["code"] = "/usr/bin/grep foo file"
+    assert run_hook(encode(data), env_extra={"PATH": str(tmp_path)}) == ALLOW
+    assert not marker.exists()
+
+
+def test_hook_unsupported_platform_and_exception(monkeypatch, capsys):
+    monkeypatch.setenv(OPT_IN, "1")
+    monkeypatch.setattr(hook.sys, "platform", "win32")
+    assert hook.main() == 0
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(hook.sys, "platform", "linux")
+    monkeypatch.setattr(hook, "is_read_only_shell", lambda code: 1 / 0)
+    monkeypatch.setattr(
+        hook.sys,
+        "stdin",
+        type("Input", (), {"buffer": __import__("io").BytesIO(encode(request()))})(),
+    )
+    assert hook.main() == 0
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
