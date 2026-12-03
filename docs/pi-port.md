@@ -16,7 +16,9 @@ Claude Code script. `worktree_permission_grant.sh` is left out deliberately and 
 The hook emits `permissionDecision: "allow"` so Claude Code's permission-prompt system skips
 asking about paths inside the active worktree. Pi's README states "No permission popups" — there
 is no prompt surface for a `tool_call` handler to target, so a port would have nothing to grant
-permission *for*.
+permission *for*. The opt-in `context_mode_permission.py` hook likewise handles
+Claude Code's `PermissionRequest` event and has no equivalent Pi prompt to grant;
+it is recorded as `"n/a"` in the hook inventory.
 
 Recorded as an explicit `"n/a"` row in `tests/test_pi_contract.py`'s `HOOK_PI_STATUS` inventory
 — as are `skill_usage_record.sh`/`skill_usage_flush.sh` (§4 records why their concept, runtime

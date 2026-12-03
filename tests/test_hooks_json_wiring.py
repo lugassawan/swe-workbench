@@ -22,6 +22,22 @@ ROOT = Path(__file__).parent.parent
 HOOKS_JSON = ROOT / "hooks" / "hooks.json"
 
 
+def test_context_mode_permission_registration():
+    import re
+
+    data = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
+    entries = data["hooks"].get("PermissionRequest", [])
+    matching = [entry for entry in entries if any("context_mode_permission.py" in hook.get("command", "") for hook in entry.get("hooks", []))]
+    assert len(matching) == 1
+    entry = matching[0]
+    tool = "mcp__plugin_context-mode_context-mode__ctx_execute"
+    assert entry["matcher"] == f"^{tool}$"
+    assert re.fullmatch(entry["matcher"], tool)
+    assert not re.search(entry["matcher"], "prefix" + tool)
+    assert not re.search(entry["matcher"], tool + "suffix")
+    assert entry["hooks"] == [{"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}"/hooks/context_mode_permission.py', "timeout": 10}]
+
+
 def _hook_commands():
     """Return the deduplicated set of command strings from hooks.json, in
     first-seen order (workflow_resume_hint.sh appears identically 3x)."""

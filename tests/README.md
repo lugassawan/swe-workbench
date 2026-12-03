@@ -12,12 +12,20 @@ On a machine shared with other sessions, prefer `scripts/test-all.sh`: it caps w
 `nice`d and queues behind other runs (`pip install pytest-xdist` to parallelise). The pre-push
 hook runs no tests; CI runs everything.
 
+After installing the test prerequisites above, run the context-mode permission
+hook's focused tests with:
+
+```sh
+python3 -m pytest tests/test_context_mode_permission.py tests/test_hooks_json_wiring.py tests/test_validate.py -q
+```
+
 ## What is covered
 
 | File | Covers |
 |---|---|
 | `test_validate.py` | Every `check_*` function in `scripts/validate.py` (positive + negative) |
 | `test_hooks.py` | All 3 regex blockers in `hooks/hooks.json` (block + allow cases) |
+| `test_context_mode_permission.py` | Opt-in context-mode permission policy and hook contract |
 | `test_secret_guard.py` | `hooks/secret_guard.py` — 7 units: plumbing/fail-open, HIGH patterns, NEEDS-CONTEXT patterns, `# nosecret` suppression, filename allowlist, Edit routing, hooks.json wiring |
 | `test_skill_triggers.py` | BM25 top-1 ranking harness across all 61 skills × their `triggers.txt` fixtures; deliberate-vague acceptance test |
 | `test_agent_triggers.py` | BM25 top-1 ranking harness across all 22 agents × their `fixtures/agent_triggers/*.txt` fixtures; distinctiveness ratchet |
