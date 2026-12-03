@@ -5,8 +5,11 @@ traffic, where any, goes to pi-ai's faux provider, so nothing here reaches the n
 """
 
 import json
+import os
 import shutil
+import signal
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -602,6 +605,134 @@ await engine.close();
     assert out["text"] == "in memory"
     assert any("cannot resume" in message for message in out["notices"])
     assert not (agent_dir / "swe-workbench").exists()
+
+
+# Process A blocks inside both tools and is SIGKILLed there. Its `read` is replaced through the
+# engine's SDK loader so a replay-safe call can be caught in flight.
+_CRASH_FIRST = """
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const config = JSON.parse(process.argv[2]);
+const { fixture } = await import(config.fixture);
+const { loadDurableSdk } = await import(pathToFileURL(join(config.repo, "pi/extensions/durable-sdk.ts")).href);
+const loadSdk = async () => {
+  const sdk = await loadDurableSdk();
+  const createReadTool = () => ({
+    ...sdk.tools.createReadTool(),
+    async execute() {
+      writeFileSync(join(config.cwd, "read-started"), "");
+      await new Promise(() => {});
+    },
+  });
+  return { ...sdk, tools: { ...sdk.tools, createReadTool } };
+};
+const { engine, input, call } = await fixture(config, { loadSdk });
+const calls = [
+  ["read", { path: "seen.txt" }],
+  ["bash", { command: "echo ran >> bash-runs; sleep 15" }],
+];
+setInterval(() => {}, 1000);
+await engine.dispatch(input("both:" + JSON.stringify(calls)), call());
+"""
+
+_CRASH_LOCKED = """
+const config = JSON.parse(process.argv[2]);
+const { fixture } = await import(config.fixture);
+const { engine, ctx } = await fixture(config);
+let message = "resumed";
+try { await engine.resume(ctx); } catch (error) { message = error.message; }
+console.log(JSON.stringify({ message }));
+process.exit(0);
+"""
+
+# Process B is the restarted parent: the real dispatcher resumes on session_start.
+_CRASH_SECOND = """
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const config = JSON.parse(process.argv[2]);
+const { fixture, until } = await import(config.fixture);
+const load = (name) => import(pathToFileURL(join(config.repo, "pi/extensions", name)).href);
+const { loadDurableSdk } = await load("durable-sdk.ts");
+let reads = 0;
+const loadSdk = async () => {
+  const sdk = await loadDurableSdk();
+  const createReadTool = () => {
+    const real = sdk.tools.createReadTool();
+    return { ...real, execute: (...args) => { reads += 1; return real.execute(...args); } };
+  };
+  return { ...sdk, tools: { ...sdk.tools, createReadTool } };
+};
+const { engine, ctx, notices } = await fixture(config, { loadSdk });
+const tools = {};
+const handlers = {};
+const messages = [];
+const pi = {
+  registerTool(tool) { tools[tool.name] = tool; },
+  on(event, handler) { (handlers[event] ??= []).push(handler); },
+  sendMessage(message) { messages.push(message); },
+};
+const { registerSubagent } = await load("subagent.ts");
+registerSubagent(pi, config.repo, undefined, { engine });
+for (const handler of handlers.session_start) handler({}, ctx);
+await until(() => messages.length > 0);
+const tasks = await engine.list(ctx);
+const status = await tools.task_status.execute("s", { action: "get", id: tasks[0].id }, undefined, undefined, ctx);
+for (const handler of handlers.session_shutdown) await handler({}, ctx);
+console.log(JSON.stringify({
+  reads, messages: messages.map((message) => message.content), notices,
+  answer: status.content[0].text, tasks: tasks.map((task) => [task.status, task.background]),
+}));
+process.exit(0);
+"""
+
+
+@requires_node
+def test_a_killed_parent_resumes_replaying_safe_tools_and_interrupting_the_rest(tmp_path):
+    agent_dir = tmp_path / "agent"
+    cwd = tmp_path / "work"
+    agent_dir.mkdir()
+    cwd.mkdir()
+    (cwd / "seen.txt").write_text("readable after restart\n", encoding="utf-8")
+    config = {
+        "repo": str(ROOT),
+        "fixture": (ROOT / "tests" / "pi_durable_harness.mjs").as_uri(),
+        "agentDir": str(agent_dir),
+        "cwd": str(cwd),
+        "sessionFile": str(agent_dir / "session.jsonl"),
+        "credential": f"faux-{uuid.uuid4().hex}",
+    }
+    env = dict(_CLEAN_ENV) | {"PI_CODING_AGENT_DIR": str(agent_dir)}
+    first = tmp_path / "first.mjs"
+    first.write_text(_CRASH_FIRST, encoding="utf-8")
+    node = shutil.which("node")
+    assert node is not None
+    parent = subprocess.Popen(
+        [node, "--experimental-strip-types", str(first), json.dumps(config)],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not ((cwd / "read-started").exists() and (cwd / "bash-runs").exists()):
+            assert parent.poll() is None, parent.stderr.read().decode() if parent.stderr else ""
+            assert time.monotonic() < deadline, "both tools never started"
+            time.sleep(0.05)
+        locked = _run_driver(tmp_path, _CRASH_LOCKED, config, env=env)
+        assert f"locked by pid {parent.pid}" in locked["message"]
+    finally:
+        os.killpg(parent.pid, signal.SIGKILL)
+        parent.communicate(timeout=30)
+
+    out = _run_driver(
+        tmp_path, _CRASH_SECOND, config, env=env | {"SWE_WORKBENCH_PI_DURABLE": "1"}
+    )
+    assert out["reads"] == 1, "the replay-safe read reruns in the new process"
+    assert (cwd / "bash-runs").read_text(encoding="utf-8") == "ran\n", "bash must not rerun"
+    assert out["tasks"] == [["completed", False]]
+    assert len(out["messages"]) == 1 and "task_status get" in out["messages"][0]
+    results = {result["name"]: result for result in json.loads(out["answer"])}
+    assert results["read"]["isError"] is False and "readable after restart" in results["read"]["text"]
+    assert results["bash"]["isError"] is True and "interrupted" in results["bash"]["text"].lower()
 
 
 def _tools(tmp_path, block=None):

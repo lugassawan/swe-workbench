@@ -3,7 +3,8 @@
  * pi-ai's faux provider, and a scripted model that reacts to each conversation's prompt.
  *
  * Prompts: `say:<text>` answers; `bash:<command>` and `<tool>:<json>` call one tool and then
- * report its result; `boom` returns a provider error.
+ * report its result; `both:[[tool,args],...]` calls them in one round and reports every result as
+ * JSON; `boom` returns a provider error.
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,6 +29,16 @@ export async function fixture(config, overrides = {}) {
     const last = context.messages.at(-1);
     if (prompt === "boom") return faux.fauxAssistantMessage("", { stopReason: "error", errorMessage: "faux exploded" });
     if (prompt.startsWith("say:")) return faux.fauxAssistantMessage(prompt.slice(4));
+    if (prompt.startsWith("both:")) {
+      const results = context.messages.filter((message) => message.role === "toolResult");
+      if (results.length === 0) {
+        const calls = JSON.parse(prompt.slice(5)).map(([name, args]) => faux.fauxToolCall(name, args));
+        return faux.fauxAssistantMessage(calls, { stopReason: "toolUse" });
+      }
+      return faux.fauxAssistantMessage(JSON.stringify(
+        results.map((result) => ({ name: result.toolName, isError: result.isError, text: textOf(result.content) })),
+      ));
+    }
     if (last.role === "toolResult") {
       return faux.fauxAssistantMessage(`${last.isError ? "error" : "ok"}: ${textOf(last.content)}`);
     }
