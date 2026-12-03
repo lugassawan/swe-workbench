@@ -133,9 +133,17 @@ interface TierPolicy {
   readonly thinking: Readonly<Record<Effort, ThinkingLevel>>;
 }
 
+/** One Gemini row for google and antigravity — both resolve through the pinned google.json
+ *  catalog. To diverge one, spread and override a tier: `{ ...GEMINI_TIERS, haiku: … }`. */
+const GEMINI_TIERS: Readonly<Record<ModelTier, TierPolicy>> = {
+  opus: { model: ["gemini-4-argon", "gemini-3.1-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
+  sonnet: { model: ["gemini-3.8-flash", "gemini-3.7-flash"], thinking: GOOGLE_NEAREST_REAL_RUNG },
+  haiku: { model: "gemini-3.5-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
+};
+
 /** One cell per (provider, tier). See ZAI_OPUS_THINKING/ZAI_SONNET_THINKING above for why zai's
- *  two rows diverge, and docs/cost-tiers.md's "On the Pi Coding Agent" section for the full 3x3
- *  matrix. */
+ *  two rows diverge, GEMINI_TIERS for the row google and antigravity share, and
+ *  docs/cost-tiers.md's "On the Pi Coding Agent" section for the full 3x3 matrix. */
 export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<ModelTier, TierPolicy>>>> = {
   anthropic: {
     opus: { model: "claude-opus-5-5", thinking: IDENTITY },
@@ -152,16 +160,8 @@ export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<Mo
     sonnet: { model: "glm-5.3", thinking: ZAI_SONNET_THINKING },
     haiku: { model: "glm-5.3-highspeed", thinking: ZAI_HAIKU_THINKING },
   },
-  google: {
-    opus: { model: ["gemini-4-argon", "gemini-3.1-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-    sonnet: { model: ["gemini-3.8-flash", "gemini-3.7-flash"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-    haiku: { model: "gemini-3.5-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
-  },
-  antigravity: {
-    opus: { model: ["gemini-4-argon", "gemini-3.1-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-    sonnet: { model: ["gemini-3.8-flash", "gemini-3.7-flash"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-    haiku: { model: "gemini-3.5-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
-  },
+  google: GEMINI_TIERS,
+  antigravity: GEMINI_TIERS,
 };
 
 /** Default portable effort per tier — what every agents/*.md declares today. Feeding this

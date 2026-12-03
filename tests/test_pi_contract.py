@@ -2237,6 +2237,24 @@ def test_google_thinking_tables_are_real_rungs_and_ordered_across_all_efforts(mo
         }
 
 
+@requires_node
+def test_gemini_row_is_defined_once_for_google_and_antigravity(model_policy_dump):
+    """google and antigravity resolve through the same pinned google.json catalog, so their row
+    has one source in model-policy.ts — a Gemini bump is a one-place edit that cannot half-land.
+    Divergence stays possible by spreading the shared row and overriding a tier; the per-provider
+    pins above still assert each provider's resolved cells independently."""
+    text = MODEL_POLICY_TS.read_text(encoding="utf-8")
+    ids = set()
+    for cell in model_policy_dump["policy"]["google"].values():
+        ids.update([cell["model"]] if isinstance(cell["model"], str) else cell["model"])
+    for model_id in sorted(ids):
+        count = text.count(f'"{model_id}"')
+        assert count == 1, (
+            f'model-policy.ts spells "{model_id}" {count} times — google and antigravity must '
+            "share one Gemini row definition, not two literal copies"
+        )
+
+
 # Verbatim filenames from the bundled Pi SDK's own provider-data directory (see
 # _pi_ai_provider_data_dir below) — the file each SUPPORTED_PROVIDERS entry's catalog lives in.
 PROVIDER_DATA_FILES = {
