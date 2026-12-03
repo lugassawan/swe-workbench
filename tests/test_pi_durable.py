@@ -686,6 +686,35 @@ await second.engine.close();
 
 
 @requires_node
+def test_leftover_work_never_runs_when_it_cannot_be_reported(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const first = await fixture(config);
+const lost = first.engine.dispatch(first.input("bash:touch fg; sleep 30"), first.call()).catch(() => {});
+await until(() => existsSync(join(config.cwd, "fg")));
+await first.engine.close();
+await lost;
+const second = await fixture(config);
+second.engine.onResumed(() => { throw new Error("cannot post the notice"); });
+out.failure = await second.engine.resume(second.ctx).then(() => "", (error) => error.message);
+await new Promise((resolve) => setTimeout(resolve, 300));
+out.requestsWhileUnreported = second.requests.length;
+// The failed open let go of the storage, so a later attempt can report and run the work.
+const reports = [];
+second.engine.onResumed((_ctx, tasks) => reports.push(...tasks.map((task) => task.id)));
+await second.engine.resume(second.ctx);
+out.status = (await second.engine.wait(second.ctx, reports[0])).status;
+out.reports = reports.length;
+await second.engine.close();
+""",
+    )
+    assert "cannot post the notice" in out["failure"]
+    assert out["requestsWhileUnreported"] == 0
+    assert out["reports"] == 1 and out["status"] == "completed"
+
+
+@requires_node
 def test_tasks_beyond_the_first_page_stay_visible_and_resume(tmp_path):
     out, _, _ = _engine_run(
         tmp_path,

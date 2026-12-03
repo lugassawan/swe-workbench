@@ -60,26 +60,34 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
   const records = async (open: DurableSession): Promise<AnyRecord[]> =>
     (await scanDispatches(open.harness, background(open), pageSize)) as DispatchRecord[] as AnyRecord[];
 
+  /** Arms the deadline a resumed foreground task lost with its caller; background work has none. */
+  function bound(open: DurableSession, record: AnyRecord): void {
+    const deadline = setTimeout(() => {
+      open.harness.abortTask(record.id, background(open)).catch(() => {});
+    }, timeoutMs);
+    deadlines.add(deadline);
+    open.harness.waitForTask(record.id, background(open))
+      .finally(() => { clearTimeout(deadline); deadlines.delete(deadline); })
+      .catch(() => {});
+  }
+
   /**
-   * Runs once, when a session's storage is first opened: whatever an earlier process left behind
-   * is about to be scheduled, so it is bounded and reported before anything else happens.
+   * Runs once, when a session's storage is first opened, over what an earlier process left behind.
+   * It is reported before anything can run (waiting on a task also starts scheduling), and a
+   * failure closes the session so nothing runs unreported and the storage lock is released.
    */
   async function adopt(open: DurableSession, ctx: ExtensionContext): Promise<DurableSession> {
-    const unfinished = (await records(open)).filter((record) => record.state.status !== "terminal");
-    if (unfinished.length === 0) return open;
-    // A foreground task has lost the caller that bounded it; background work never had one.
-    for (const record of unfinished.filter((candidate) => candidate.background !== true)) {
-      const deadline = setTimeout(() => {
-        open.harness.abortTask(record.id, background(open)).catch(() => {});
-      }, timeoutMs);
-      deadlines.add(deadline);
-      open.harness.waitForTask(record.id, background(open))
-        .finally(() => { clearTimeout(deadline); deadlines.delete(deadline); })
-        .catch(() => {});
+    try {
+      const unfinished = (await records(open)).filter((record) => record.state.status !== "terminal");
+      if (unfinished.length === 0) return open;
+      resumed(ctx, unfinished.map(detailOf));
+      unfinished.filter((record) => record.background !== true).forEach((record) => bound(open, record));
+      open.harness.resume();
+      return open;
+    } catch (error) {
+      await open.close().catch(() => {});
+      throw error;
     }
-    open.harness.resume();
-    resumed(ctx, unfinished.map(detailOf));
-    return open;
   }
 
   async function session(ctx: ExtensionContext): Promise<DurableSession> {
