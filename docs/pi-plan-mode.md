@@ -10,8 +10,8 @@ turns, all billed at the opus-tier plan model's rate; planning needs that model,
 sonnet-tier work. Claude Code's plan mode (plan → approval → execute) is the reference UX — Pi has
 none; built as an extension.
 
-*(For example, on `openai-codex` the plan model was once a Sol-lineage id and is an Astra-lineage
-one today, over a Terra-lineage executor — illustration only; `MODEL_POLICY`'s opus and sonnet
+*(For example, on `openai-codex` the planner has moved from a Sol-lineage id to an Astra-lineage
+one while the executor stayed Terra-lineage — illustration only; `MODEL_POLICY`'s opus and sonnet
 rows are the definition.)*
 
 ## 2. Ruling

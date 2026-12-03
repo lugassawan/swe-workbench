@@ -143,7 +143,7 @@ const GEMINI_TIERS: Readonly<Record<ModelTier, TierPolicy>> = {
 
 /** One cell per (provider, tier). See ZAI_OPUS_THINKING/ZAI_SONNET_THINKING above for why zai's
  *  two rows diverge, GEMINI_TIERS for the row google and antigravity share, and
- *  docs/cost-tiers.md's "On the Pi Coding Agent" section for the full 3x3 matrix. */
+ *  docs/cost-tiers.md's "On the Pi Coding Agent" section for the full matrix. */
 export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<ModelTier, TierPolicy>>>> = {
   anthropic: {
     opus: { model: "claude-opus-5-5", thinking: IDENTITY },
