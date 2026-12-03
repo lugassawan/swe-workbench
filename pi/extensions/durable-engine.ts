@@ -11,6 +11,7 @@ import type { RunGuard } from "./guard-runner.ts";
 import { extractPhase } from "./phase-policy.ts";
 import { TASK_TIMEOUT_MS, type AttemptInput, type AttemptResult } from "./subagent-attempt.ts";
 import { parseNestedTaskJson } from "./subagent-json.ts";
+import { capOutput } from "./subagent-output.ts";
 
 export interface DurableEngineOptions {
   readonly root: string;
@@ -33,7 +34,7 @@ function detailOf(record: AnyRecord): DurableTaskDetail {
   if (outcome.status === "completed") return { ...base, status: "completed", text: (outcome.result as DispatchResult).text };
   if (outcome.status === "aborted") return { ...base, status: "aborted" };
   const error = (outcome as { error?: { message?: string } }).error?.message ?? outcome.status;
-  return { ...base, status: "failed", error };
+  return { ...base, status: "failed", error: capOutput(error) };
 }
 
 /** One synthetic `message_end` line, so a retry concatenates and parses like a child's stdout. */
@@ -50,6 +51,7 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
   const timeoutMs = options.timeoutMs ?? TASK_TIMEOUT_MS;
   const gate = createChildGate(options.root, { runGuard: options.runGuard });
   const sessions = new Map<string, Promise<DurableSession>>();
+  const deadlines = new Set<NodeJS.Timeout>();
   let loading: Promise<DurableSdk> | undefined;
 
   async function session(ctx: ExtensionContext): Promise<DurableSession> {
@@ -166,11 +168,23 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
       if (!ctx.sessionManager.getSessionFile() || !storeExists(durableRoot(env), key)) return [];
       const open = await session(ctx);
       const unfinished = (await records(open)).filter((record) => record.state.status !== "terminal");
+      // A resumed foreground task has lost the caller that bounded it; background work never had one.
+      for (const record of unfinished.filter((candidate) => candidate.background !== true)) {
+        const deadline = setTimeout(() => {
+          open.harness.abortTask(record.id, background(open)).catch(() => {});
+        }, timeoutMs);
+        deadlines.add(deadline);
+        open.harness.waitForTask(record.id, background(open))
+          .finally(() => { clearTimeout(deadline); deadlines.delete(deadline); })
+          .catch(() => {});
+      }
       if (unfinished.length > 0) open.harness.resume();
       return unfinished.map(detailOf);
     },
 
     async close() {
+      deadlines.forEach(clearTimeout);
+      deadlines.clear();
       const open = [...sessions.values()];
       sessions.clear();
       await Promise.allSettled(open.map(async (opening) => (await opening).close()));

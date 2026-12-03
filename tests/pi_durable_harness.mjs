@@ -10,7 +10,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function fixture(config, overrides = {}) {
+/** `behaviour.hang` makes every model request wait until aborted. */
+export async function fixture(config, overrides = {}, behaviour = {}) {
   const load = (path) => import(pathToFileURL(path).href);
   const faux = await load(join(config.repo, "node_modules/@earendil-works/pi-ai/dist/providers/faux.js"));
   const provider = faux.fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
@@ -27,7 +28,10 @@ export async function fixture(config, overrides = {}) {
     requests.push({ model: requested.id, matches: options?.apiKey === keyFor(requested) });
     const prompt = textOf(context.messages.find((message) => message.role === "user")?.content);
     const last = context.messages.at(-1);
-    if (prompt === "boom") return faux.fauxAssistantMessage("", { stopReason: "error", errorMessage: "faux exploded" });
+    if (prompt === "boom" || prompt === "boom:huge") {
+      const errorMessage = prompt === "boom" ? "faux exploded" : `faux exploded ${"x".repeat(200_000)}`;
+      return faux.fauxAssistantMessage("", { stopReason: "error", errorMessage });
+    }
     if (prompt.startsWith("say:")) return faux.fauxAssistantMessage(prompt.slice(4));
     if (prompt.startsWith("both:")) {
       const results = context.messages.filter((message) => message.role === "toolResult");
@@ -49,7 +53,9 @@ export async function fixture(config, overrides = {}) {
     const args = name === "bash" ? { command: rest } : JSON.parse(rest);
     return faux.fauxAssistantMessage([faux.fauxToolCall(name, args)], { stopReason: "toolUse" });
   };
-  provider.setResponses(Array.from({ length: 200 }, () => respond));
+  const hang = (_context, options) =>
+    new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  provider.setResponses(Array.from({ length: 200 }, () => (behaviour.hang ? hang : respond)));
 
   const notices = [];
   const model = provider.getModel();

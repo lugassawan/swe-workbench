@@ -437,8 +437,7 @@ def _engine_run(tmp_path, body, *, session_file=True, timeout=90):
         "const { fixture, diskContents, until } = await import(config.fixture);\n"
         "const out = {};\n"
         f"{body}\n"
-        "console.log(JSON.stringify(out));\n"
-        "process.exit(0);\n"
+        'process.stdout.write(JSON.stringify(out) + "\\n", () => process.exit(0));\n'
     )
     result = _run_driver(tmp_path, source, config, timeout=timeout)
     return result, agent_dir, cwd
@@ -588,6 +587,47 @@ await engine.close();
     )
     assert out["timeout"] == "task: child was aborted (timed out)"
     assert out["failure"].startswith("task: child ")
+
+
+@requires_node
+def test_failure_text_is_capped_wherever_it_surfaces(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, ctx, input, call } = await fixture(config);
+out.thrown = await engine.dispatch(input("boom:huge"), call()).then(() => "", (error) => error.message);
+const id = await engine.submit(input("boom:huge"), call());
+out.stored = (await engine.wait(ctx, id)).error;
+await engine.close();
+""",
+    )
+    for message in (out["thrown"], out["stored"]):
+        assert "faux exploded" in message and "truncated" in message
+        assert len(message) < 51_000
+
+
+@requires_node
+def test_resumed_foreground_work_keeps_its_time_bound(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const first = await fixture(config);
+const lost = first.engine.dispatch(first.input("bash:touch fg; sleep 30"), first.call()).catch(() => {});
+const background = await first.engine.submit(first.input("bash:touch bg; sleep 30"), first.call());
+await until(() => existsSync(join(config.cwd, "fg")) && existsSync(join(config.cwd, "bg")));
+await first.engine.close();
+await lost;
+// Replay-unsafe bash would end the tasks on its own; a replayed model turn that hangs does not.
+const second = await fixture(config, { timeoutMs: 400 }, { hang: true });
+const resumed = await second.engine.resume(second.ctx);
+const foreground = resumed.find((task) => !task.background);
+out.foreground = (await second.engine.wait(second.ctx, foreground.id)).status;
+out.background = (await second.engine.get(second.ctx, background)).status;
+await second.engine.close();
+""",
+    )
+    assert out["foreground"] == "aborted"
+    assert out["background"] == "running"
 
 
 @requires_node
