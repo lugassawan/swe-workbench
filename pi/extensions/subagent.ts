@@ -8,18 +8,20 @@ import {
   skillPath,
   translateToolTokens,
 } from "./agent-spec.ts";
+import { durableDispatchEnabled, execEngine, type DispatchCall, type DurableDispatchEngine } from "./dispatch-engine.ts";
 import { resolveTargetDispatch } from "./dispatch-resolver.ts";
+import { createDurableEngine } from "./durable-engine.ts";
 import { outputContract, parseFullPreloadRetry, resolveDispatchProfile } from "./dispatch-profile.ts";
 import type { DispatchProfileController } from "./dispatch-profile-ui.ts";
-import { runSubagentAttempt } from "./subagent-attempt.ts";
 import { createSessionOutputStore } from "./subagent-output.ts";
 import { parseNestedTaskJson } from "./subagent-json.ts";
 import { TASK_TOOL_NAME, taskRenderCall, taskRenderResult, sanitizeAgentId } from "./task-call-line.ts";
+import { announceWhenSettled, registerDurableLifecycle, registerTaskStatus } from "./task-status.ts";
 
 export { composeTaskCallLine, composeTaskDispatchLine, renderTaskCall, renderTaskResult, TASK_TOOL_NAME } from "./task-call-line.ts";
 export { capOutput } from "./subagent-output.ts";
 
-interface TaskParams { agent: string; prompt: string; }
+interface TaskParams { agent: string; prompt: string; background?: boolean; }
 
 const TASK_PARAMS_SCHEMA = {
   type: "object",
@@ -30,8 +32,21 @@ const TASK_PARAMS_SCHEMA = {
   required: ["agent", "prompt"], additionalProperties: false,
 } as ToolDefinition["parameters"];
 
+/** Offered only by the durable engine, so the default schema stays exactly as above. */
+const DURABLE_PARAMS_SCHEMA = {
+  type: "object",
+  properties: {
+    ...(TASK_PARAMS_SCHEMA as unknown as { properties: Record<string, unknown> }).properties,
+    background: { type: "boolean", description: "Return a task id at once and keep working; fetch the result with task_status." },
+  },
+  required: ["agent", "prompt"], additionalProperties: false,
+} as ToolDefinition["parameters"];
+
 /** Registers the profile-aware first-party child dispatcher. */
-export function registerSubagent(pi: ExtensionAPI, root: string, profiles?: DispatchProfileController): void {
+export function registerSubagent(
+  pi: ExtensionAPI, root: string, profiles?: DispatchProfileController,
+  options: { readonly engine?: DurableDispatchEngine } = {},
+): void {
   if (process.env.SWE_WORKBENCH_PI_TOOLS === "0") return;
   // Direct consumers of this module predate profile registration; the extension entry point
   // always supplies the persistent controller. Keep their declared-effort and full-preload semantics.
@@ -40,10 +55,14 @@ export function registerSubagent(pi: ExtensionAPI, root: string, profiles?: Disp
     ensureSelected: async () => ({ profile: "balanced" as const, selectedNow: false }),
   };
   const outputs = createSessionOutputStore();
+  const durable = durableDispatchEnabled() ? (options.engine ?? createDurableEngine({ root })) : undefined;
+  const engine = durable ?? execEngine(pi);
   // Minimal direct-module test consumers predate extension events; Pi's real ExtensionAPI has on().
   if (typeof (pi as { on?: unknown }).on === "function") {
     pi.on("session_shutdown", () => { try { outputs.cleanup(); } catch { /* cleanup is best effort */ } });
+    if (durable) registerDurableLifecycle(pi, durable);
   }
+  if (durable) registerTaskStatus(pi, durable, outputs);
 
   pi.registerTool({
     name: TASK_TOOL_NAME,
@@ -51,11 +70,11 @@ export function registerSubagent(pi: ExtensionAPI, root: string, profiles?: Disp
     description: "Dispatch an agents/*.md agent as a nested Pi session with its declared tools and profile-aware guidance.",
     promptSnippet: 'task(agent, prompt): dispatch an agent as a nested session and get its final response.',
     promptGuidelines: ["Only dispatch an agent that exists under agents/*.md."],
-    parameters: TASK_PARAMS_SCHEMA,
+    parameters: durable ? DURABLE_PARAMS_SCHEMA : TASK_PARAMS_SCHEMA,
     renderCall: taskRenderCall,
     renderResult: taskRenderResult,
-    async execute(_toolCallId, rawParams, signal, onUpdate, ctx) {
-      const { agent, prompt } = rawParams as unknown as TaskParams;
+    async execute(toolCallId, rawParams, signal, onUpdate, ctx) {
+      const { agent, prompt, background } = rawParams as unknown as TaskParams;
       const available = listAgentNames(root);
       if (!available.includes(agent)) {
         throw new Error(`task: unknown agent "${sanitizeAgentId(agent)}" — available agents: ${available.join(", ")}`);
@@ -91,10 +110,22 @@ export function registerSubagent(pi: ExtensionAPI, root: string, profiles?: Disp
         model: dispatch.model ? `${dispatch.model.provider}/${dispatch.model.id}` : undefined,
         thinking: dispatch.thinking, cwd: ctx.cwd, signal,
       });
+      const call: DispatchCall = { toolCallId, ctx, agent, outputCapChars: plan.outputCapChars };
+
+      if (durable && background === true) {
+        // No full-preload retry: nothing is left waiting to run a second attempt.
+        const id = await durable.submit({ ...input(promptFor(false, true)), signal: undefined }, call);
+        announceWhenSettled(pi, durable, ctx, id);
+        const warned = dispatch.warning ? [{ type: "text" as const, text: `[swe-workbench] ${dispatch.warning}` }] : [];
+        return {
+          content: [...warned, { type: "text" as const, text: `Background task #${id} submitted. Keep working; fetch the result with task_status.` }],
+          details: { ...dispatch.details, taskId: id, background: true, profile: plan.profile },
+        };
+      }
 
       let first;
       try {
-        first = await runSubagentAttempt(pi, input(promptFor(false, false)));
+        first = await engine.dispatch(input(promptFor(false, false)), call);
       } catch (err) {
         const suffix = dispatch.warning ? ` (${dispatch.warning})` : "";
         throw new Error(`task: dispatched agent "${sanitizeAgentId(agent)}" failed — ${err instanceof Error ? err.message : String(err)}${suffix}`);
@@ -105,7 +136,7 @@ export function registerSubagent(pi: ExtensionAPI, root: string, profiles?: Disp
       if (retryReason) {
         if (signal?.aborted) throw new Error(`task: dispatched agent "${sanitizeAgentId(agent)}" was aborted before retry`);
         try {
-          const second = await runSubagentAttempt(pi, input(promptFor(true, true)));
+          const second = await engine.dispatch(input(promptFor(true, true)), { ...call, toolCallId: `${toolCallId}:retry` });
           stdout += `\n${second.stdout}`;
           // Parsing the concatenated streams preserves the final response and aggregates usage.
           parsed = { stdout, ...parseNestedTaskJson(stdout) };
