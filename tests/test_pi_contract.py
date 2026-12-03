@@ -2083,6 +2083,8 @@ console.log(JSON.stringify({
   supportedProviders: mod.SUPPORTED_PROVIDERS,
   defaultTierEffort: mod.DEFAULT_TIER_EFFORT,
   policy: mod.MODEL_POLICY,
+  sharedGeminiTiers: Object.keys(mod.MODEL_POLICY.google)
+    .filter((tier) => mod.MODEL_POLICY.google[tier] === mod.MODEL_POLICY.antigravity[tier]),
 }));
 """
 
@@ -2235,6 +2237,18 @@ def test_google_thinking_tables_are_real_rungs_and_ordered_across_all_efforts(mo
         assert model_policy_dump["policy"][provider]["haiku"]["thinking"] == {
             "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high",
         }
+
+
+@requires_node
+def test_gemini_row_is_defined_once_for_google_and_antigravity(model_policy_dump):
+    """google and antigravity resolve through the same pinned google.json catalog, so every tier
+    cell is one shared object — a Gemini bump is a one-place edit that cannot half-land. A
+    deliberate divergence (spread the shared row, override a tier) drops that tier from the
+    expected set here; the per-provider pins above still assert resolved cells independently."""
+    assert set(model_policy_dump["sharedGeminiTiers"]) == MODEL_TIERS, (
+        "google and antigravity must share one Gemini cell object per tier — update this "
+        "expectation only for an intentional per-tier divergence"
+    )
 
 
 # Verbatim filenames from the bundled Pi SDK's own provider-data directory (see

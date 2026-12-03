@@ -1,4 +1,4 @@
-# Pi plan mode — plan on Sol, execute on Terra
+# Pi plan mode — plan on the opus tier, execute on the sonnet tier
 
 Rulings on the plan/execute phase split for the Pi adapter (`pi/extensions/phase-policy.ts`,
 `pi/extensions/phase.ts`). Sibling rulings live in the docs index (`docs/README.md`).
@@ -6,8 +6,13 @@ Rulings on the plan/execute phase split for the Pi adapter (`pi/extensions/phase
 ## 1. The problem
 
 A `/swe-workbench:implement` run spends a few high-judgment planning turns and many execution
-turns, all billed at Sol's rate; planning needs Sol, execution is Terra work. Claude Code's
-plan mode (plan → approval → execute) is the reference UX — Pi has none; built as an extension.
+turns, all billed at the opus-tier plan model's rate; planning needs that model, execution is
+sonnet-tier work. Claude Code's plan mode (plan → approval → execute) is the reference UX — Pi has
+none; built as an extension.
+
+*(For example, on `openai-codex` the planner has moved from a Sol-lineage id to an Astra-lineage
+one while the executor stayed Terra-lineage — illustration only; `MODEL_POLICY`'s opus and sonnet
+rows are the definition.)*
 
 ## 2. Ruling
 
@@ -20,7 +25,7 @@ plan mode (plan → approval → execute) is the reference UX — Pi has none; b
   `converge`, `doctor`, `handoff`, `memory`, `report-issue`, `review`, `security-review`, <!-- validate: prose-ref -->
   `sync`, `test` carry no marker: execution cost is delegated or short-lived, so no auto-flip.
 - **Arming — latest explicit plan command wins** — a marker arms plan phase from ANY state
-  and best-effort flips to the plan model; re-invocation re-arms idempotently.
+  and best-effort flips to the opus-tier plan model; re-invocation re-arms idempotently.
 - **Approval (`submit_plan`)** — Claude Code's `ExitPlanMode` transposed: Approve flips to
   the sonnet-tier execution model and disarms atomically, then schedules the execution
   kickoff — a notify at approval and one follow-up turn fired automatically once the run
