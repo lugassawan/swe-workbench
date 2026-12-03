@@ -17,11 +17,14 @@ function isProfile(value: unknown): value is DispatchProfile {
 }
 
 /** Resolves only the user agent directory, never a target repository's `.pi` directory. */
-export function dispatchProfilePath(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+export function agentDirectory(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
   const configured = env.PI_CODING_AGENT_DIR;
   const expanded = configured?.startsWith("~") ? join(home, configured.slice(1)) : configured;
-  const agentDir = expanded && isAbsolute(expanded) ? expanded : join(home, ".pi", "agent");
-  return join(agentDir, PROFILE_DIRECTORY, PROFILE_FILE);
+  return expanded && isAbsolute(expanded) ? expanded : join(home, ".pi", "agent");
+}
+
+export function dispatchProfilePath(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  return join(agentDirectory(env, home), PROFILE_DIRECTORY, PROFILE_FILE);
 }
 
 /** Reads a versioned document while rejecting every unreviewed field and value. */

@@ -153,3 +153,152 @@ def test_child_gate_blocks_mutation_outside_plans_dir_only_in_plan_phase(tmp_pat
     out = _gate(tmp_path, [call, {**call, "planPhase": True}])
     assert out["results"][0] is None
     assert out["results"][1] is not None
+
+
+# ---------------------------------------------------------------------------
+# Durable store: storage key, single-writer lock, orphan sweep.
+# ---------------------------------------------------------------------------
+
+_STORE_DRIVER = """
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const config = JSON.parse(process.argv[2]);
+const store = await import(pathToFileURL(`${config.extensions}/durable-store.ts`).href);
+const out = {};
+const rootDir = store.durableRoot({ PI_CODING_AGENT_DIR: config.agentDir });
+out.root = rootDir;
+
+out.keys = {
+  plain: store.sessionStorageKey("0199-abc.DEF_1"),
+  hostile: store.sessionStorageKey("../../etc/passwd"),
+  dots: store.sessionStorageKey(".."),
+};
+try { store.sessionStorageKey(""); out.emptyKey = "accepted"; } catch { out.emptyKey = "refused"; }
+
+const sessionFile = join(config.agentDir, "session.jsonl");
+writeFileSync(sessionFile, "{}");
+const open = (key, extra = {}) =>
+  store.openStore(rootDir, key, { sessionFile, piDurableVersion: "1.7.0", ...extra });
+
+const first = open("live");
+out.dirMode = statSync(first.directory).mode & 0o777;
+out.metaMode = statSync(join(first.directory, "meta.json")).mode & 0o777;
+out.meta = JSON.parse(readFileSync(join(first.directory, "meta.json"), "utf8"));
+try { open("live"); out.secondOpen = "opened"; } catch (error) { out.secondOpen = error.message; }
+first.release();
+open("live").release();
+out.reopenedAfterRelease = true;
+
+const lockOf = (key) => join(rootDir, key, "lock");
+const writeLock = (key, body) => { mkdirSync(join(rootDir, key), { recursive: true }); writeFileSync(lockOf(key), body); };
+// A pid above any platform's pid ceiling, so no live process can hold it.
+const deadHolder = JSON.stringify({ pid: 2147483600, hostname: hostname(), nonce: "x" });
+writeLock("dead", deadHolder);
+open("dead").release();
+out.deadReclaimed = true;
+writeLock("foreign", JSON.stringify({ pid: 2147483600, hostname: "some-other-host", nonce: "x" }));
+try { open("foreign"); out.foreign = "opened"; } catch { out.foreign = "refused"; }
+writeLock("reclaiming", deadHolder);
+mkdirSync(`${lockOf("reclaiming")}.reclaim`);
+try { open("reclaiming"); out.contended = "opened"; } catch { out.contended = "refused"; }
+
+// Releasing must not remove a lock someone else now holds.
+const mine = open("owned");
+writeFileSync(lockOf("owned"), JSON.stringify({ pid: process.pid, hostname: hostname(), nonce: "other" }));
+mine.release();
+out.foreignLockSurvivesRelease = existsSync(lockOf("owned"));
+
+const make = (key, meta) => {
+  const handle = open(key, meta);
+  handle.release();
+  return handle.directory;
+};
+const dirs = {
+  keep: make("keep"),
+  current: make("current", { sessionFile: join(config.agentDir, "not-written-yet.jsonl") }),
+  gone: make("gone", { sessionFile: join(config.agentDir, "deleted.jsonl") }),
+  oldVersion: make("old-version", { piDurableVersion: "1.6.0" }),
+  stale: make("stale"),
+};
+const staleMeta = JSON.parse(readFileSync(join(dirs.stale, "meta.json"), "utf8"));
+writeFileSync(join(dirs.stale, "meta.json"), JSON.stringify({ ...staleMeta, lastOpenedAt: Date.now() - 15 * 86400000 }));
+const busy = open("busy", { sessionFile: join(config.agentDir, "deleted.jsonl") });
+dirs.busy = busy.directory;
+dirs.freshNoMeta = join(rootDir, "fresh-no-meta");
+mkdirSync(dirs.freshNoMeta);
+dirs.oldNoMeta = join(rootDir, "old-no-meta");
+mkdirSync(dirs.oldNoMeta);
+const past = new Date(Date.now() - 2 * 86400000);
+utimesSync(dirs.oldNoMeta, past, past);
+
+store.sweepOrphans(rootDir, { piDurableVersion: "1.7.0", currentKey: "current" });
+out.survivors = Object.fromEntries(Object.entries(dirs).map(([name, dir]) => [name, existsSync(dir)]));
+busy.release();
+store.sweepOrphans(join(config.agentDir, "does-not-exist"), { piDurableVersion: "1.7.0" });
+out.sweptMissingRoot = true;
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def store_result(tmp_path_factory):
+    if _NODE_MAJOR is None or _NODE_MAJOR < 22:
+        pytest.skip("requires Node >= 22")
+    base = tmp_path_factory.mktemp("durable-store")
+    agent_dir = base / "agent"
+    agent_dir.mkdir()
+    result = _run_driver(
+        base, _STORE_DRIVER, {"extensions": str(EXTENSIONS_DIR), "agentDir": str(agent_dir)}
+    )
+    result["agentDir"] = str(agent_dir)
+    return result
+
+
+def test_store_lives_under_the_agent_directory(store_result):
+    assert store_result["root"] == str(Path(store_result["agentDir"]) / "swe-workbench" / "durable")
+
+
+def test_storage_key_is_the_session_id_or_its_hash(store_result):
+    keys = store_result["keys"]
+    assert keys["plain"] == "0199-abc.DEF_1"
+    for hostile in (keys["hostile"], keys["dots"]):
+        assert "/" not in hostile and hostile.strip(".")
+        assert len(hostile) == 64
+    assert store_result["emptyKey"] == "refused"
+
+
+def test_store_is_private_and_records_its_session(store_result):
+    assert store_result["dirMode"] == 0o700
+    assert store_result["metaMode"] == 0o600
+    meta = store_result["meta"]
+    assert meta["version"] == 1 and meta["piDurableVersion"] == "1.7.0"
+    assert meta["sessionFile"].endswith("session.jsonl")
+    assert {"createdAt", "lastOpenedAt"} <= meta.keys()
+
+
+def test_a_live_lock_refuses_a_second_writer(store_result):
+    assert "locked by pid" in store_result["secondOpen"]
+    assert store_result["reopenedAfterRelease"]
+
+
+def test_only_a_provably_dead_local_lock_is_reclaimed(store_result):
+    assert store_result["deadReclaimed"]
+    assert store_result["foreign"] == "refused"
+    assert store_result["contended"] == "refused"
+    assert store_result["foreignLockSurvivesRelease"]
+
+
+def test_sweep_removes_only_orphans(store_result):
+    assert store_result["survivors"] == {
+        "keep": True,
+        "current": True,
+        "gone": False,
+        "oldVersion": False,
+        "stale": False,
+        "busy": True,
+        "freshNoMeta": True,
+        "oldNoMeta": False,
+    }
+    assert store_result["sweptMissingRoot"]
