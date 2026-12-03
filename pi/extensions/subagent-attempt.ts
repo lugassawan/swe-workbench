@@ -8,7 +8,7 @@ import { MEMORY_TOOL_NAME } from "./memory-guidance.ts";
 import { TASK_TOOL_NAME } from "./task-call-line.ts";
 
 const PI_SUBAGENTS_TOOL_NAME = "subagent";
-const TASK_TIMEOUT_MS = 15 * 60 * 1000;
+export const TASK_TIMEOUT_MS = 15 * 60 * 1000;
 
 export interface AttemptInput {
   readonly prompt: string;

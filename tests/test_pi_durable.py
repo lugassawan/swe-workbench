@@ -7,6 +7,7 @@ traffic, where any, goes to pi-ai's faux provider, so nothing here reaches the n
 import json
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
@@ -408,6 +409,182 @@ def test_loader_names_the_package_when_it_is_absent_or_wrong_and_exports_hold(tm
     assert "could not be loaded" in out["absent"]
     assert "1.8.0" in out["mismatch"]
     assert out["missing"] == []
+
+
+def _engine_run(tmp_path, body, *, session_file=True, timeout=90):
+    """Runs `body` (JS) against the shared faux-provider fixture; `body` fills `out`."""
+    agent_dir = tmp_path / "agent"
+    cwd = tmp_path / "work"
+    agent_dir.mkdir(exist_ok=True)
+    cwd.mkdir(exist_ok=True)
+    config = {
+        "repo": str(ROOT),
+        "fixture": (ROOT / "tests" / "pi_durable_harness.mjs").as_uri(),
+        "agentDir": str(agent_dir),
+        "cwd": str(cwd),
+        # Random per run: stands in for the provider key, and is what the disk grep looks for.
+        "credential": f"faux-{uuid.uuid4().hex}",
+    }
+    if session_file:
+        config["sessionFile"] = str(agent_dir / "session.jsonl")
+    source = (
+        'import { existsSync, readdirSync, writeFileSync } from "node:fs";\n'
+        'import { join } from "node:path";\n'
+        "const config = JSON.parse(process.argv[2]);\n"
+        "const { fixture, diskContents, until } = await import(config.fixture);\n"
+        "const out = {};\n"
+        f"{body}\n"
+        "console.log(JSON.stringify(out));\n"
+        "process.exit(0);\n"
+    )
+    result = _run_driver(tmp_path, source, config, timeout=timeout)
+    return result, agent_dir, cwd
+
+
+@requires_node
+def test_dispatch_answers_with_usage_and_persists_no_credential(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call, seenKeys } = await fixture(config);
+const result = await engine.dispatch(input("say:final answer"), call());
+out.text = result.text;
+out.usage = result.usage.totalTokens;
+out.lines = result.stdout.split("\\n").length;
+await engine.close();
+out.keys = [...seenKeys];
+const disk = diskContents(config.agentDir);
+out.persistedPrompt = disk.includes("say:final answer");
+out.leaked = disk.includes(config.credential);
+out.keyUsed = out.keys.length === 1 && out.keys[0] === config.credential;
+""",
+    )
+    assert out["text"] == "final answer"
+    assert out["usage"] > 0 and out["lines"] == 1
+    assert out["keyUsed"], "the key on the request must come from Pi's registry"
+    assert out["persistedPrompt"], "sanity: the grep really reads the stored conversation"
+    assert out["leaked"] is False
+
+
+@requires_node
+def test_gates_stop_a_durable_childs_tool_calls(tmp_path):
+    out, _, cwd = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call } = await fixture(config);
+out.recursion = (await engine.dispatch(input("bash:touch nested.txt; pi -p x"), call())).text;
+out.unlisted = (await engine.dispatch(input("task:{}"), call())).text;
+out.plan = (await engine.dispatch(
+  input("write:" + JSON.stringify({ path: "planned.txt", content: "x" })), call(),
+)).text;
+await engine.close();
+""",
+    )
+    assert out["recursion"].startswith("error:")
+    assert not (cwd / "nested.txt").exists()
+    assert out["unlisted"].startswith("error:"), "`task` is not a tool a durable child has"
+    assert out["plan"].startswith("ok:"), "no plan marker in the prompt, so the plan gate is disarmed"
+
+
+@requires_node
+def test_plan_marker_in_the_child_prompt_arms_the_plan_gate(tmp_path):
+    out, _, cwd = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call } = await fixture(config);
+const args = JSON.stringify({ path: "planned.txt", content: "x" });
+// The marker must be a line of its own in the prompt; the fixture reads the tool from line one.
+out.text = (await engine.dispatch(input("write:" + args + "\\n<!-- swb-phase: plan -->"), call())).text;
+await engine.close();
+""",
+    )
+    assert "Plan phase is active" in out["text"]
+    assert not (cwd / "planned.txt").exists()
+
+
+@requires_node
+def test_abort_cancels_every_foreground_sibling_but_not_background_work(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, ctx, input, call } = await fixture(config);
+const started = (name) => existsSync(join(config.cwd, name));
+const background = await engine.submit(input("bash:touch bg; sleep 30"), call());
+const controller = new AbortController();
+const siblings = ["a", "b"].map((name) =>
+  engine.dispatch(input(`bash:touch ${name}; sleep 30`, { signal: controller.signal }), call())
+    .then(() => "answered", (error) => error.message));
+await until(() => started("a") && started("b") && started("bg"));
+controller.abort();
+out.siblings = await Promise.all(siblings);
+out.backgroundAfterEsc = (await engine.get(ctx, background)).status;
+out.cancelled = await engine.cancel(ctx, background);
+out.backgroundAfterCancel = (await engine.wait(ctx, background)).status;
+out.cancelledAgain = await engine.cancel(ctx, background);
+out.unknown = [await engine.get(ctx, 999999), await engine.cancel(ctx, 999999)].map((v) => v ?? null);
+await engine.close();
+""",
+    )
+    assert out["siblings"] == ["task: child was aborted"] * 2
+    assert out["backgroundAfterEsc"] == "running"
+    assert out["cancelled"] is True and out["backgroundAfterCancel"] == "aborted"
+    assert out["cancelledAgain"] is False
+    assert out["unknown"] == [None, False]
+
+
+@requires_node
+def test_background_submit_returns_before_the_child_settles(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, ctx, input, call } = await fixture(config, { timeoutMs: 200 });
+const id = await engine.submit(input("bash:while [ ! -f go ]; do sleep 0.05; done; echo released"), call());
+await new Promise((resolve) => setTimeout(resolve, 600));
+out.before = (await engine.get(ctx, id)).status;
+writeFileSync(join(config.cwd, "go"), "");
+const done = await engine.wait(ctx, id);
+out.after = done.status;
+out.text = done.text;
+out.listed = (await engine.list(ctx)).map((task) => [task.agent, task.background, task.status]);
+await engine.close();
+""",
+    )
+    assert out["before"] == "running", "a background task is not bound by the foreground timeout"
+    assert out["after"] == "completed" and "released" in out["text"]
+    assert out["listed"] == [["reviewer", True, "completed"]]
+
+
+@requires_node
+def test_foreground_dispatch_times_out_and_provider_errors_surface(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call } = await fixture(config, { timeoutMs: 1500 });
+const failed = (promise) => promise.then(() => "answered", (error) => error.message);
+out.timeout = await failed(engine.dispatch(input("bash:sleep 30"), call()));
+out.failure = await failed(engine.dispatch(input("boom"), call()));
+await engine.close();
+""",
+    )
+    assert out["timeout"] == "task: child was aborted (timed out)"
+    assert out["failure"].startswith("task: child ")
+
+
+@requires_node
+def test_a_session_without_a_file_keeps_nothing_on_disk(tmp_path):
+    out, agent_dir, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call, notices } = await fixture(config);
+out.text = (await engine.dispatch(input("say:in memory"), call())).text;
+out.notices = notices.map((notice) => notice.message);
+await engine.close();
+""",
+        session_file=False,
+    )
+    assert out["text"] == "in memory"
+    assert any("cannot resume" in message for message in out["notices"])
+    assert not (agent_dir / "swe-workbench").exists()
 
 
 def _tools(tmp_path, block=None):
