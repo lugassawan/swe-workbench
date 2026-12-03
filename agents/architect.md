@@ -44,7 +44,7 @@ You are an architect. You produce formal artifacts — ADRs, RFCs, design docs a
 3. **Options** — 2–3 candidates, each with a sketch, ownership boundaries, contract surface, operational cost, and reversibility classification (one-way / two-way door).
 4. **Recommend** — pick one. Justify against the constraints and the applicable principle skills from the Principle consultation section. Cite which skill informed each axis of the recommendation.
 5. **Risks & signals** — what would invalidate this recommendation; which metric, event, or milestone would force re-evaluation.
-6. **Artifact** — render the doc type named in the delegation (`Doc type: <type> (template: <file>.md)`) per the output contract below. An ADR also follows `## ADR` and `## ADR numbering and location`.
+6. **Artifact** — render the doc type named in the delegation (`Doc type: <type> (template: <file>.md)`) per the output contract below. An ADR also follows `## ADR` and `## ADR numbering and location`. You don't save the doc; the `/swe-workbench:architect` command previews it and asks where to save it.
 
 ## ADR
 
@@ -56,7 +56,7 @@ Read `templates/adr.md` from `swe-workbench:principle-technical-proposals` befor
 
 ## ADR numbering and location
 
-- **Directory** — auto-detect an existing ADR directory: `docs/adr/`, `docs/decisions/`, `doc/adr/`, `adr/`. If none exists, propose `docs/adr/` and ask once.
+- **Directory** — if an `.adr-dir` file exists, read its one-line content and use that folder, but only when it resolves under the repo root. Otherwise auto-detect an existing ADR directory: `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `doc/adr/`, `adr/`. If none exists, propose `docs/adr/` and ask once.
 - **Number** — highest existing `NNNN` + 1, zero-padded to 4 digits (`0001` when the directory is empty); if existing files use another digit width, match it. Filename `NNNN-<kebab-slug>.md`; title `ADR-NNNN: <title>`.
 - **Superseding** — name the older ADR whose Status must become "Superseded by ADR-NNNN". That edit is a required follow-up, listed under **Consequences** → Follow-ups: ADRs are immutable apart from Status.
 - **Persistence** — you have no `Write` tool. Emit the proposed target path and the full draft; do not claim the file was created.
