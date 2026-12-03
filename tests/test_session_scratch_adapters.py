@@ -124,7 +124,7 @@ def test_pi_adapter_is_inactive_without_session_id() -> None:
 def test_pi_adapter_is_active_but_unsupported() -> None:
     result = run_adapter(PI_ADAPTER, {"PI_SESSION_ID": "0198f6b8-example"})
 
-    assert result.returncode == 4
+    assert result.returncode == 5
     assert result.stdout == ""
     assert "no sanctioned session scratch path" in result.stderr
 
@@ -171,7 +171,7 @@ def test_pi_session_file_cannot_authorize_scratch(tmp_path: Path) -> None:
         {"PI_SESSION_ID": "0198f6b8-example", "PI_SESSION_FILE": str(session_file)},
     )
 
-    assert result.returncode == 4
+    assert result.returncode == 5
     assert result.stdout == ""
     assert (scratch / "keep.txt").exists()
 
@@ -274,9 +274,32 @@ def test_reaper_clears_current_claude_scratchpad_contents() -> None:
     )
 
     assert result.returncode == 0
-    assert result.stdout.splitlines() == ["SWEPT_SESSION_FILES=1"]
+    assert result.stdout.splitlines() == [
+        "SWEPT_SESSION_FILES=1",
+        "SESSION_SCRATCH_OUTCOME=resolved",
+    ]
     assert target.is_dir()
     assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("env_overrides", "outcome"),
+    [
+        ({}, "inactive"),
+        ({"PI_SESSION_ID": "0198f6b8-example"}, "unsupported"),
+        ({"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION_ID}, "unresolved"),
+    ],
+)
+def test_reaper_reports_the_outcome_of_the_packaged_adapters(
+    env_overrides: dict[str, str], outcome: str
+) -> None:
+    result = run_adapter(CLAUDE_REAPER, env_overrides)
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == [
+        "SWEPT_SESSION_FILES=0",
+        f"SESSION_SCRATCH_OUTCOME={outcome}",
+    ]
 
 
 @pytest.mark.parametrize("session_id", list(HASHED_NAMES))
@@ -384,6 +407,9 @@ def test_reaper_clears_current_hashed_claude_scratchpad_contents() -> None:
     )
 
     assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == "SWEPT_SESSION_FILES=1"
+    assert result.stdout.splitlines() == [
+        "SWEPT_SESSION_FILES=1",
+        "SESSION_SCRATCH_OUTCOME=resolved",
+    ]
     assert target.is_dir()
     assert list(target.iterdir()) == []

@@ -38,7 +38,10 @@
 #                               detected but not attributable to the sweeping repo
 #   data.failed_removals      — [{path, reason}] removal attempted but the artifact is
 #                               still present
-#   data.residual_none        — true iff every count above is 0 and every array is empty
+#   data.residual_none        — true iff every count above is 0, every array is empty and
+#                               there are no warnings
+#   warnings                  — [{code, message}]: invalid_repo_scope,
+#                               session_scratch_unresolved (never blocks the sweep)
 # status is "partial" whenever a retained_*/failed_removals array or warning is non-empty,
 # "ok" otherwise. Always exits 0 — the caller's cleanup chain must never abort mid-sweep; a
 # genuine partial failure is expressed through status/data, not the exit code.
@@ -778,15 +781,28 @@ done
 # session id instead, entirely independent of which PR (if any) triggered this sweep.
 
 SESSION_SCRATCH_OUT=$("$session_scratch_reaper" 2>/dev/null) || SESSION_SCRATCH_OUT=""
-case "$SESSION_SCRATCH_OUT" in
-  SWEPT_SESSION_FILES=*)
-    _raw_ssf="${SESSION_SCRATCH_OUT#SWEPT_SESSION_FILES=}"
-    # Never trust the sibling's stdout verbatim into a value this script goes on to
-    # embed as a JSON number — a non-integer would produce a malformed envelope.
-    case "$_raw_ssf" in
-      ''|*[!0-9]*) SWEPT_SESSION_FILES=0 ;;
-      *) SWEPT_SESSION_FILES="$_raw_ssf" ;;
-    esac
+SESSION_SCRATCH_OUTCOME=""
+while IFS= read -r line; do
+  case "$line" in
+    SWEPT_SESSION_FILES=*)
+      _raw_ssf="${line#SWEPT_SESSION_FILES=}"
+      # Never trust the sibling's stdout verbatim into a value this script goes on to
+      # embed as a JSON number — a non-integer would produce a malformed envelope.
+      case "$_raw_ssf" in
+        ''|*[!0-9]*) SWEPT_SESSION_FILES=0 ;;
+        *) SWEPT_SESSION_FILES="$_raw_ssf" ;;
+      esac
+      ;;
+    SESSION_SCRATCH_OUTCOME=*) SESSION_SCRATCH_OUTCOME="${line#SESSION_SCRATCH_OUTCOME=}" ;;
+  esac
+done < <(printf '%s\n' "$SESSION_SCRATCH_OUT")
+
+# Only an accounted-for outcome stays quiet: a zero count alone cannot tell "empty"
+# from "never looked". A failed reaper leaves the outcome empty and warns too.
+case "$SESSION_SCRATCH_OUTCOME" in
+  resolved|inactive|unsupported) ;;
+  *)
+    WARNINGS+=("$(jq -cn --arg code "session_scratch_unresolved" --arg message "session scratchpad could not be resolved; its contents were left in place (cleanup continued)" '{code: $code, message: $message}')")
     ;;
 esac
 

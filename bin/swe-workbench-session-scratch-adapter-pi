@@ -25,4 +25,4 @@ case "$SESSION_ID" in
 esac
 
 note "Pi exposes session metadata but no sanctioned session scratch path — skipping"
-exit 4
+exit 5

@@ -68,12 +68,18 @@ def run_reaper(
     )
 
 
-def swept_count(stdout: str) -> int:
-    assignments = [
-        line for line in stdout.splitlines() if line.startswith("SWEPT_SESSION_FILES=")
+def parse_output(stdout: str) -> tuple[int, str]:
+    """The stdout contract: exactly these two lines, in this order, on every path."""
+    pairs = [line.split("=", 1) for line in stdout.splitlines()]
+    assert [pair[0] for pair in pairs] == [
+        "SWEPT_SESSION_FILES",
+        "SESSION_SCRATCH_OUTCOME",
     ]
-    assert len(assignments) == 1
-    return int(assignments[0].split("=", 1)[1])
+    return int(pairs[0][1]), pairs[1][1]
+
+
+def swept_count(stdout: str) -> int:
+    return parse_output(stdout)[0]
 
 
 def create_target(tmp_path: Path) -> tuple[Path, Path]:
@@ -83,9 +89,11 @@ def create_target(tmp_path: Path) -> tuple[Path, Path]:
     return root, target
 
 
-def assert_noop(result: subprocess.CompletedProcess[str]) -> None:
+def assert_noop(
+    result: subprocess.CompletedProcess[str], outcome: str = "unresolved"
+) -> None:
     assert result.returncode == 0
-    assert swept_count(result.stdout) == 0
+    assert parse_output(result.stdout) == (0, outcome)
 
 
 def test_no_packaged_adapters_is_noop(tmp_path: Path) -> None:
@@ -93,18 +101,88 @@ def test_no_packaged_adapters_is_noop(tmp_path: Path) -> None:
 
     result = run_reaper(script)
 
-    assert_noop(result)
+    assert_noop(result, "inactive")
     assert "no active" in result.stderr
 
 
-def test_inactive_adapter_is_noop(tmp_path: Path) -> None:
+@pytest.mark.parametrize("names", [["inactive"], ["first", "second"]])
+def test_inactive_adapter_is_noop(tmp_path: Path, names: list[str]) -> None:
     script = isolated_reaper(tmp_path)
-    write_adapter(script, "inactive", "exit 3")
+    for name in names:
+        write_adapter(script, name, "exit 3")
+
+    result = run_reaper(script)
+
+    assert_noop(result, "inactive")
+    assert "no active" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "outcome"),
+    [
+        (5, 3, "unsupported"),
+        (3, 5, "unsupported"),
+        (4, 3, "unresolved"),
+        (3, 4, "unresolved"),
+        (5, 4, "unresolved"),
+        (5, 5, "unresolved"),
+    ],
+)
+def test_adapter_statuses_decide_the_outcome_in_any_order(
+    tmp_path: Path, first: int, second: int, outcome: str
+) -> None:
+    script = isolated_reaper(tmp_path)
+    write_adapter(script, "first", f"exit {first}")
+    write_adapter(script, "second", f"exit {second}")
+
+    result = run_reaper(script)
+
+    assert_noop(result, outcome)
+
+
+def test_lone_unsupported_adapter_is_noop(tmp_path: Path) -> None:
+    script = isolated_reaper(tmp_path)
+    write_adapter(script, "contractless", "exit 5")
+
+    result = run_reaper(script)
+
+    assert_noop(result, "unsupported")
+    assert "no session scratch contract" in result.stderr
+
+
+@pytest.mark.parametrize("names", [("alpha", "beta"), ("beta", "alpha")])
+def test_resolved_beside_unsupported_removes_nothing(
+    tmp_path: Path, names: tuple[str, str]
+) -> None:
+    script = isolated_reaper(tmp_path)
+    root, target = create_target(tmp_path)
+    (target / "keep.txt").write_text("x")
+    resolved, contractless = names
+    write_success_adapter(script, resolved, root, ["session/scratch"])
+    write_adapter(script, contractless, "exit 5")
 
     result = run_reaper(script)
 
     assert_noop(result)
-    assert "no active" in result.stderr
+    assert (target / "keep.txt").exists()
+    assert "multiple active" in result.stderr
+
+
+@pytest.mark.parametrize("names", [("alpha", "beta"), ("beta", "alpha")])
+def test_resolved_beside_inactive_sweeps(
+    tmp_path: Path, names: tuple[str, str]
+) -> None:
+    script = isolated_reaper(tmp_path)
+    root, target = create_target(tmp_path)
+    (target / "leftover.txt").write_text("x")
+    resolved, inactive = names
+    write_success_adapter(script, resolved, root, ["session/scratch"])
+    write_adapter(script, inactive, "exit 3")
+
+    result = run_reaper(script)
+
+    assert parse_output(result.stdout) == (1, "resolved")
+    assert list(target.iterdir()) == []
 
 
 def test_active_adapter_sweeps_authorized_target(tmp_path: Path) -> None:
@@ -116,7 +194,7 @@ def test_active_adapter_sweeps_authorized_target(tmp_path: Path) -> None:
     result = run_reaper(script)
 
     assert result.returncode == 0
-    assert swept_count(result.stdout) == 1
+    assert parse_output(result.stdout) == (1, "resolved")
     assert target.is_dir()
     assert list(target.iterdir()) == []
 
@@ -444,8 +522,8 @@ def test_idempotent_rerun_preserves_empty_target(tmp_path: Path) -> None:
     first = run_reaper(script)
     second = run_reaper(script)
 
-    assert swept_count(first.stdout) == 1
-    assert swept_count(second.stdout) == 0
+    assert parse_output(first.stdout) == (1, "resolved")
+    assert parse_output(second.stdout) == (0, "resolved")
     assert target.is_dir()
 
 
@@ -470,7 +548,7 @@ def test_partial_removal_counts_only_successful_entries(tmp_path: Path) -> None:
     result = run_reaper(script, env_overrides={"PATH": f"{fake_bin}:{os.environ['PATH']}"})
 
     assert result.returncode == 0
-    assert swept_count(result.stdout) == 1
+    assert parse_output(result.stdout) == (1, "resolved")
     assert not removable.exists()
     assert protected.exists()
     assert "failed to remove" in result.stderr

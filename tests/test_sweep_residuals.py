@@ -129,14 +129,26 @@ def _make_state_reaper(tmp_base: Path) -> Path:
 
 
 def _make_session_reaper(
-    tmp_base: Path, swept_count: int = 0, scratch: Path | None = None
+    tmp_base: Path,
+    swept_count: int = 0,
+    scratch: Path | None = None,
+    outcome: str | None = "inactive",
+    exit_status: int = 0,
 ) -> Path:
+    """A fake reaper; outcome=None omits the outcome line altogether."""
     reaper = tmp_base / f"private-session-reaper-{swept_count}"
     reaper.parent.mkdir(parents=True, exist_ok=True)
+    outcome_line = (
+        ""
+        if outcome is None
+        else f"printf 'SESSION_SCRATCH_OUTCOME=%s\\n' {shlex.quote(outcome)}\n"
+    )
     if scratch is None:
         reaper.write_text(
             "#!/usr/bin/env bash\n"
             f"printf 'SWEPT_SESSION_FILES={swept_count}\\n'\n"
+            f"{outcome_line}"
+            f"exit {exit_status}\n"
         )
     else:
         reaper.write_text(
@@ -150,6 +162,7 @@ def _make_session_reaper(
             "  swept=$((swept + 1))\n"
             "done\n"
             "printf 'SWEPT_SESSION_FILES=%s\\n' \"$swept\"\n"
+            f"{outcome_line}"
         )
     reaper.chmod(0o700)
     return reaper
@@ -938,6 +951,88 @@ class TestSessionScratchpadReap:
 
         result = _run_script(repo, n, env)
         _assert_contract(result, "0", "0", "1")
+
+
+SESSION_SCRATCH_WARNING = {
+    "code": "session_scratch_unresolved",
+    "message": (
+        "session scratchpad could not be resolved; "
+        "its contents were left in place (cleanup continued)"
+    ),
+}
+
+
+class TestSessionScratchOutcomeWarning:
+    def _sweep(self, tmp_path, n, **reaper_options) -> subprocess.CompletedProcess:
+        repo = _build_repo(tmp_path)
+        env = _rimba_absent_env(tmp_path / "fake_home")
+        (tmp_path / "fake_home").mkdir(exist_ok=True)
+        return _run_impl(
+            TMP,
+            _make_state_reaper(TMP),
+            _make_session_reaper(TMP, **reaper_options),
+            repo,
+            n,
+            env,
+        )
+
+    @pytest.mark.parametrize(
+        "reaper_options",
+        [
+            {"outcome": "unresolved"},
+            {"outcome": None},
+            {"outcome": ""},
+            {"outcome": "something-new"},
+            {"outcome": "resolved", "exit_status": 1},
+        ],
+    )
+    def test_unchecked_scratchpad_warns_and_cleanup_continues(
+        self, tmp_path, reaper_options
+    ):
+        n = _unique_n()
+        run_dir = RUN_ROOT / f"pr-review-{n}-a1b2c3"
+        run_dir.mkdir(parents=True)
+
+        result = self._sweep(tmp_path, n, **reaper_options)
+
+        _assert_contract(
+            result, "0", "0", "0", swept_rd="1", warnings=[SESSION_SCRATCH_WARNING]
+        )
+        assert not run_dir.exists()
+
+    @pytest.mark.parametrize("outcome", ["resolved", "inactive", "unsupported"])
+    def test_accounted_for_outcomes_do_not_warn(self, tmp_path, outcome):
+        result = self._sweep(tmp_path, _unique_n(), outcome=outcome)
+
+        _assert_contract(result, "0", "0", "1")
+
+    def test_swept_count_is_read_from_two_line_output(self, tmp_path):
+        result = self._sweep(tmp_path, _unique_n(), swept_count=3, outcome="resolved")
+
+        _assert_contract(result, "0", "0", "0", swept_ssf="3")
+
+    @pytest.mark.parametrize(
+        ("env_overrides", "warnings"),
+        [
+            ({"CLAUDE_CODE_SESSION_ID": FAKE_SS_SESSION_ID}, [SESSION_SCRATCH_WARNING]),
+            ({"PI_SESSION_ID": "0198f6b8-example"}, []),
+            ({}, []),
+        ],
+    )
+    def test_packaged_reaper_and_adapters_end_to_end(
+        self, tmp_path, env_overrides, warnings
+    ):
+        repo = _build_repo(tmp_path)
+        env = _rimba_absent_env(tmp_path / "fake_home")
+        (tmp_path / "fake_home").mkdir(exist_ok=True)
+        env.update(env_overrides)
+
+        # The entrypoint, not _run_script: that one substitutes a fake session reaper.
+        result = _run_entrypoint(repo, _unique_n(), env)
+
+        _assert_contract(
+            result, "0", "0", "0" if warnings else "1", warnings=warnings
+        )
 
 
 # ── specialist-review artifact coverage (PR-mode /swe-workbench:review) ─────
