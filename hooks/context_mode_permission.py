@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Conservative classifier for context-mode shell approval."""
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -67,6 +69,8 @@ def parse_commands(code: str) -> list[list[str]]:
         if ord(char) < 32 and char not in "\t\n" or ord(char) == 127:
             raise UnsafeShell
         if quote == "'":
+            if char in "\n\t":
+                raise UnsafeShell
             if char == "'":
                 quote = None
             else:
@@ -109,125 +113,48 @@ def parse_commands(code: str) -> list[list[str]]:
     return commands
 
 
-def _filenames(args: list[str]) -> bool:
-    return all(arg and not arg.startswith("-") for arg in args)
-
-
-def _flags(args: list[str], allowed: str) -> tuple[list[str], bool]:
-    index = 0
-    while index < len(args) and args[index].startswith("-"):
-        arg = args[index]
-        if len(arg) < 2 or not all(char in allowed for char in arg[1:]):
-            return args, False
-        index += 1
-    return args[index:], True
-
-
-def _grep(args: list[str]) -> bool:
-    index = 0
-    while index < len(args) and args[index].startswith("-"):
-        arg = args[index]
-        if arg == "--":
-            index += 1
-            break
-        if len(arg) < 2 or not all(char in "EFivnclqrhHsxw" for char in arg[1:]):
-            return False
-        index += 1
+def _path(value: str, *, absolute: bool = False) -> bool:
     return (
-        index < len(args)
-        and bool(args[index])
-        and not args[index].startswith("-")
-        and _filenames(args[index + 1 :])
+        bool(value)
+        and len(value) <= 1024
+        and all(32 <= ord(char) <= 126 for char in value)
+        and (value.startswith("/") if absolute else not value.startswith(("-", "+")))
     )
 
 
-def _head_tail(args: list[str]) -> bool:
-    index = 0
-    if args and args[0].startswith("-"):
-        option = args[0]
-        if option in {"-n", "-c"}:
-            if len(args) < 2 or not re.fullmatch(r"[0-9]+", args[1]):
-                return False
-            index = 2
-        elif re.fullmatch(r"-(?:[nc])?[0-9]+", option):
-            index = 1
-        else:
-            return False
-    return _filenames(args[index:])
-
-
-def _cut(args: list[str]) -> bool:
-    mode = None
-    delimiter = False
-    suppress = False
-    index = 0
-    while index < len(args) and args[index].startswith("-"):
-        option = args[index]
-        if option == "-s":
-            if suppress:
-                return False
-            suppress = True
-            index += 1
-            continue
-        if len(option) < 2 or option[1] not in "bcfd":
-            return False
-        flag = option[1]
-        value = option[2:]
-        if not value:
-            index += 1
-            if index >= len(args):
-                return False
-            value = args[index]
-        if flag == "d":
-            if delimiter or len(value) != 1 or not value.isprintable():
-                return False
-            delimiter = True
-        else:
-            if mode is not None:
-                return False
-            mode = flag
-            if not re.fullmatch(
-                r"(?:[1-9][0-9]*(?:-[1-9][0-9]*)?|-[1-9][0-9]*|[1-9][0-9]*-)(?:,(?:[1-9][0-9]*(?:-[1-9][0-9]*)?|-[1-9][0-9]*|[1-9][0-9]*-))*",
-                value,
-            ):
-                return False
-        index += 1
-    return (
-        mode is not None
-        and (mode == "f" or not (delimiter or suppress))
-        and _filenames(args[index:])
-    )
+def _stdout_budget(words: list[str]) -> int | None:
+    name, args = words[0], words[1:]
+    if name == "cd":
+        return 0 if len(args) == 1 and _path(args[0], absolute=True) else None
+    if name == "echo":
+        if len(args) > 64 or any(arg.startswith("-") or "\\" in arg for arg in args):
+            return None
+        return sum(len(arg.encode("utf-8")) for arg in args) + max(len(args) - 1, 0) + 1
+    if name != "/usr/bin/head":
+        return None
+    if len(args) == 3 and args[0] == "-c":
+        count, filename = args[1:]
+    elif len(args) == 2 and args[0].startswith("-c"):
+        count, filename = args[0][2:], args[1]
+    else:
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", count) or not _path(filename):
+        return None
+    n = int(count)
+    return n if n <= 65536 else None
 
 
 def is_read_only_command(words: list[str]) -> bool:
-    name, args = words[0], words[1:]
-    if name == "cd":
-        return len(args) == 1 and args[0].startswith("/")
-    if name == "echo":
-        return all(not arg.startswith("-") and "\\" not in arg for arg in args)
-    if name == "/usr/bin/grep":
-        return _grep(args)
-    if name == "/usr/bin/sed":
-        return (
-            len(args) >= 2
-            and args[0] == "-n"
-            and re.fullmatch(r"[0-9]+(?:,[0-9]+)?p", args[1]) is not None
-            and _filenames(args[2:])
-        )
-    if name in {"/usr/bin/head", "/usr/bin/tail"}:
-        return _head_tail(args)
-    if name == "/usr/bin/cut":
-        return _cut(args)
-    if name in {"/usr/bin/wc", "/bin/ls", "/usr/bin/ls"}:
-        allowed = "clw" if name.endswith("/wc") else "aAlhdF"
-        filenames, valid = _flags(args, allowed)
-        return valid and _filenames(filenames)
-    return False
+    return _stdout_budget(words) is not None
 
 
 def is_read_only_shell(code: str) -> bool:
     try:
-        return all(is_read_only_command(command) for command in parse_commands(code))
+        commands = parse_commands(code)
+        if len(commands) > 8:
+            return False
+        budgets = [_stdout_budget(command) for command in commands]
+        return all(budget is not None for budget in budgets) and sum(budgets) <= 65536
     except UnsafeShell:
         return False
 
