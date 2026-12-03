@@ -43,7 +43,7 @@ The GitHub-facing commands shell out to the [GitHub CLI](https://cli.github.com/
 - **Integrations** — external-service context skills (`swe-workbench:ticket-context`, `swe-workbench:observability-context`, `swe-workbench:comms-context`) — auto-load on ticket references, Sentry links, Slack/PagerDuty links to feed the full context into commands — see [docs/catalog.md](docs/catalog.md).
 - **Workflows** — `development` orchestrator wrapping the full 5-phase implementation lifecycle; `swe-workbench:workflow-audit-emit-issues` files grouped GitHub issues from codebase audit findings.
 
-Full reference tables → [docs/catalog.md](docs/catalog.md). Extending guide and philosophy → [docs/extending.md](docs/extending.md). Runtime dependencies → [docs/dependencies.md](docs/dependencies.md).
+Full reference tables → [docs/catalog.md](docs/catalog.md). Extending guide and philosophy → [docs/extending.md](docs/extending.md). Runtime dependencies → [docs/dependencies.md](docs/dependencies.md). Environment variables → [docs/environment-variables.md](docs/environment-variables.md).
 
 An optional Claude Code plan-mode hook can reduce context-mode prompts for a
 restricted command set; it is off by default. Read the [security boundary and
