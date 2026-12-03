@@ -35,7 +35,8 @@ function installedVersion(): string | undefined {
 function unavailable(detail: string): Error {
   return new Error(
     `SWE_WORKBENCH_PI_DURABLE=1 needs ${DURABLE}@${PI_DURABLE_VERSION}, but ${detail}. ` +
-      "Install that exact version, or unset the flag to use the default dispatcher.",
+      `Install that exact version above this package (npm install --prefix ~/.pi/agent ${DURABLE}@${PI_DURABLE_VERSION}), ` +
+      "or unset the flag to use the default dispatcher.",
   );
 }
 

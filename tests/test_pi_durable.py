@@ -410,6 +410,7 @@ def test_loader_names_the_package_when_it_is_absent_or_wrong_and_exports_hold(tm
     for message in (out["absent"], out["mismatch"]):
         assert f"@earendil-works/pi-durable@{out['pin']}" in message
     assert "could not be loaded" in out["absent"]
+    assert "npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0" in out["absent"]
     assert "1.8.0" in out["mismatch"]
     assert out["missing"] == []
 
