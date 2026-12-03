@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Claude authorizes only /tmp/claude-<uid>/<project>/<session>/scratchpad;
-# the core owns deletion after independently validating this descriptor.
+# Claude authorizes only the current session's own scratchpad under /tmp/claude-<uid>:
+#   <project>/<session>/scratchpad   (per-project layout)
+#   s/<12 digits>/scratchpad         (hashed layout)
+# The digits are the first 8 bytes of SHA-256(lowercased session id), big-endian,
+# mod 10^12. Exactly one of the two must exist, and `s/` is never globbed. The core
+# owns deletion after independently validating this descriptor.
 # Usage: swe-workbench-session-scratch-adapter-claude
 
 set -euo pipefail
@@ -27,10 +31,41 @@ if ! printf '%s' "$SESSION_ID" | grep -qE '^[0-9a-fA-F-]{36}$'; then
   exit 4
 fi
 
+# Prints the hashed layout's directory name for a session id.
+hashed_name() {
+  local lowered digest hex i remainder=0
+  lowered=$(printf '%s' "$1" | tr 'A-F' 'a-f') || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$lowered" | sha256sum) || return 1
+  elif command -v shasum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$lowered" | shasum -a 256) || return 1
+  else
+    note "no SHA-256 tool (sha256sum or shasum) on PATH"
+    return 1
+  fi
+  hex=${digest%% *}
+  if [[ ! "$hex" =~ ^[0-9a-f]{64}$ ]]; then
+    note "SHA-256 tool returned an unexpected digest"
+    return 1
+  fi
+  # Reducing one hex digit at a time keeps the 64-bit value inside signed arithmetic.
+  for (( i = 0; i < 16; i++ )); do
+    remainder=$(( (remainder * 16 + 16#${hex:i:1}) % 1000000000000 ))
+  done
+  printf '%012d' "$remainder"
+}
+
 ROOT="/tmp/claude-$(id -u)"
+HASHED=$(hashed_name "$SESSION_ID") || exit 4
 shopt -s nullglob
 MATCHES=("$ROOT"/*/"$SESSION_ID"/scratchpad)
 shopt -u nullglob
+
+# -L too: a symlink here must stay visible to the core's checks, not vanish.
+HASHED_PATH="$ROOT/s/$HASHED/scratchpad"
+if [[ -e "$HASHED_PATH" || -L "$HASHED_PATH" ]]; then
+  MATCHES[${#MATCHES[@]}]=$HASHED_PATH
+fi
 
 if [[ "${#MATCHES[@]}" -ne 1 ]]; then
   note "expected exactly one scratchpad candidate"
