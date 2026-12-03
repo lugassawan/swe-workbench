@@ -2697,9 +2697,15 @@ def test_pi_durable_is_pinned_exactly_in_every_site():
     assert re.fullmatch(r"\d+\.\d+\.\d+", pin), f"expected an exact X.Y.Z pin, got {pin!r}"
     assert pkg["peerDependencies"][PI_DURABLE_PACKAGE] == pin
     assert pkg["peerDependenciesMeta"][PI_DURABLE_PACKAGE]["optional"] is True
-    assert pin == pkg["devDependencies"]["@earendil-works/pi-coding-agent"], (
-        "pi-durable ships lockstep with the host SDK; a divergent pin runs an untested pairing"
-    )
+    loader = (EXTENSIONS_DIR / "durable-sdk.ts").read_text(encoding="utf-8")
+    assert f'export const PI_DURABLE_VERSION = "{pin}";' in loader
+
+
+def test_pi_durable_never_moves_with_routine_dependency_updates():
+    """An experimental opt-in engine must not turn a host SDK bump red, so it is bumped by hand."""
+    config = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    npm = config[config.index("package-ecosystem: npm") :]
+    assert f'ignore:\n      - dependency-name: "{PI_DURABLE_PACKAGE}"' in npm
 
 
 def test_pi_durable_installed_version_matches_pin():

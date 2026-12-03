@@ -20,3 +20,6 @@ updates:
       interval: weekly
     commit-message:
       prefix: "[chore]"
+    # Experimental and exactly pinned in several places; bumped by hand.
+    ignore:
+      - dependency-name: "@earendil-works/pi-durable"
