@@ -8,6 +8,7 @@ allowlist. This directory is repo-governance only and never ships.
 - [cross-harness-handoff.md](cross-harness-handoff.md) — Claude Code ↔ Pi worktree handoff: checkpoints, leases, degraded recovery, and quota warnings.
 - [extending.md](extending.md) — how to add new skills; philosophy behind the design.
 - [dependencies.md](dependencies.md) — runtime plugin dependencies.
+- [environment-variables.md](environment-variables.md) — every environment variable the plugin reads: runtime settings, contributor and CI knobs, and harness-provided inputs.
 - [cost-audit.md](cost-audit.md) — point-in-time model-tier audits: initial snapshot at #160, re-tier pass at #612.
 - [cost-tiers.md](cost-tiers.md) — forward-looking convention for assigning model tiers to new agents.
 - [secret-detection.md](secret-detection.md) — PreToolUse hook that blocks hardcoded secrets before Write/Edit writes the file.
