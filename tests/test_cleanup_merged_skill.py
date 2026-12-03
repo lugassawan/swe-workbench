@@ -471,9 +471,27 @@ def test_cleanup_merged_step5_scratchpad_sweep_is_session_scoped_not_pr_scoped()
     assert "session id" in step5_slice or "CLAUDE_CODE_SESSION_ID" in step5_slice, (
         "Step 5 must explain the scratchpad sweep is scoped structurally by session id"
     )
-    assert "silent no-op" in step5_slice, (
-        "Step 5 must note that a guard failure degrades to a silent no-op rather than aborting"
+    assert "silent no-op" not in step5_slice and "session_scratch_unresolved" in step5_slice, (
+        "Step 5 must note that an unverified scratchpad warns instead of passing as clean"
     )
+
+
+def test_cleanup_merged_report_prints_sweep_warnings_only_when_present() -> None:
+    body = SKILL.read_text()
+    step7 = body.split("### Step 7 — Report")[1].split("### Step 8")[0]
+    failure_table = body.split("## Failure Mode Table")[1].split("### Recovery Examples")[0]
+
+    assert "⚠ Warnings:" in step7
+    assert "- <message>" in step7
+    assert ".warnings[]" in step7
+    assert "only when `.warnings` is non-empty" in " ".join(step7.split())
+    assert "session_scratch_unresolved" in failure_table
+    assert "session_scratch_incomplete" in failure_table
+
+    leased_report = _leased_anchor_route().split("## Report")[1].split("## Failure and retry")[0]
+    assert "⚠ Warnings:" in leased_report
+    assert "- <message>" in leased_report
+    assert "only when `.warnings` is non-empty" in leased_report
 
 
 def test_session_scratch_cleanup_is_platform_neutral() -> None:

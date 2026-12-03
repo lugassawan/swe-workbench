@@ -129,15 +129,15 @@ The same script also sweeps two additional artifact classes (labeled Block C and
 `sync-and-verify.sh`, a different script entirely):
 
 - **The run-dir sweep.** Any `/tmp/swe-workbench-run/*-<owner-repo-slug>-<number>-??????` directory allocated by `swe-workbench-new-run-dir` for this PR (e.g. left behind by a flow killed before its own `swe-workbench-reap-run-dir` call) is reaped via `swe-workbench-reap-run-dir`. The slug-scoped glob matches this repository's run dirs by construction — another repository's same-numbered run dir can never match. Exact owned legacy known-prefix run dirs and root `/tmp/pr-<number>-*.diff` files are detected but not deleted: PR number alone cannot establish repository ownership, so they are returned in `.data.retained_artifacts` and keep the result non-clean until handled manually.
-- **The session-scratchpad sweep.** The current harness session's scratchpad contents — temporary review or implementation artifacts never committed — are cleared via `swe-workbench-reap-session-scratch`. This is deliberately **not** scoped to `#<number>`: those files never carry a `#<number>` token, so name-based matching can never reach them. A session scratch adapter resolves the session id to an authorized target; the reaper continues only when exactly one adapter is active and reports exactly one safe candidate. An unsupported platform, multiple active adapters, or an invalid descriptor or target produces a silent no-op with `.data.swept_session_files = 0`, leaving the directory intact and the remaining cleanup unaffected.
+- **The session-scratchpad sweep.** The current harness session's scratchpad contents — temporary review or implementation artifacts never committed — are cleared via `swe-workbench-reap-session-scratch`. This is deliberately **not** scoped to `#<number>`: those files never carry a `#<number>` token, so name-based matching can never reach them. A session scratch adapter resolves the session id to an authorized target; the reaper continues only when exactly one adapter is active and reports exactly one safe candidate. A target it will not sweep leaves `.data.swept_session_files = 0`, the directory intact and the remaining cleanup unaffected. A platform with no scratch contract, or no active platform, stays quiet; an unresolved scratchpad, multiple active adapters, or an invalid descriptor or target also adds a `session_scratch_unresolved` entry to `.warnings[]`. Entries that resist removal stay put and add `session_scratch_incomplete`, with the count covering only what was removed. Neither case is reported as clean.
 
 The checker validates the envelope (schema `swb.sweep-residuals/1` — see
 [`shared/docs/runtime-result-contract.md`](../../shared/docs/runtime-result-contract.md)) and
 re-emits it into `$RESULT`, or `|| exit 1` aborts. `.data` carries `swept_worktrees`,
 `swept_state_files`, `swept_run_dirs`, `swept_session_files` (counts), plus
 `retained_worktrees`, `retained_state_files`, `retained_artifacts`, and `failed_removals`
-(`[{path, reason}]`, not bare counts). `residual_none` is `true` iff every count is `0` and
-all four arrays are empty; any retained item or failed removal keeps it `false`.
+(`[{path, reason}]`, not bare counts). `residual_none` is `true` iff every count is `0`, all
+four arrays are empty and `.warnings` is empty; a retained item, failed removal or warning keeps it `false`.
 `$RESIDUAL_NONE` is extracted once above; the sweep script always exits 0, so `status` (never
 `"failed"` here, only `"ok"`/`"partial"`) is how a genuine partial failure is expressed instead.
 
@@ -153,7 +153,7 @@ The script always attempts the remote delete regardless of whether the local bra
 
 ### Step 7 — Report
 
-Print this 5-line block (6 when the retained/failed line applies) immediately — cleanup Steps 3–6
+Print this 5-line block (plus the retained/failed and warnings lines when they apply) immediately — cleanup Steps 3–6
 are already done at this point, and this confirmation must not wait on Step 8, which runs (and
 may pause on `AskUserQuestion`) afterward.
 
@@ -167,6 +167,8 @@ Cleanup complete for PR #<number> (<headRefName>):
       - retained state: <path> (<reason>)     ← one line per .data.retained_state_files[] entry
       - retained artifact: <path> (<reason>)  ← one line per .data.retained_artifacts[] entry
       - failed: <path> (<reason>)             ← one line per .data.failed_removals[] entry
+  ⚠ Warnings:
+      - <message>                             ← one line per .warnings[] entry
   ✓ Branches deleted: local <branch> / remote <branch> (or: already gone — LOCAL_DELETED=0 / REMOTE_DELETED=0)
   ✓ Local main synced to origin/main (or: ⚠ sync skipped — <reason>)
 ```
@@ -178,7 +180,8 @@ or `.data.failed_removals` is non-empty. Dirty worktrees, unattributable legacy 
 unattributable review artifacts are deliberately preserved; failed removals were attempted but
 survived. Each sub-bullet's `<path>`/`<reason>` comes straight from its array entry so the operator
 knows what needs manual attention and why. Retained legacy artifacts remain visible and keep
-`residual_none: false` on reruns until safely attributed or removed.
+`residual_none: false` on reruns until safely attributed or removed. The warnings lines are
+printed only when `.warnings` is non-empty; they inform and never stop cleanup.
 
 ### Step 8 — Deferred-verification follow-up
 
@@ -217,7 +220,8 @@ Step 4 falls through three mutually exclusive strategies — rimba + post-merge 
 | No matching worktree found | `WORKTREE` empty | Skip Batch B. Proceed directly to Step 6 (delete branches). |
 | Remote branch already gone | HTTP 404 / "remote ref does not exist" | Treat as success. Report "already gone". |
 | Step 3 (sync main) fails | Non-zero exit from `git checkout` or `git pull` | Warn in report. Do not abort — sync is best-effort; cleanup proceeds. |
-| Session scratch adapter discovery or target resolution fails | No active adapter; multiple active adapters; invalid descriptor; or zero or multiple candidates | `swe-workbench-reap-session-scratch` reports `SWEPT_SESSION_FILES=0`; the session-scratchpad sweep is skipped and cleanup proceeds. |
+| Session scratch adapter discovery or target resolution fails | Multiple active adapters; invalid descriptor or target; or zero or multiple candidates | The scratchpad is left in place and `.warnings[]` gains `session_scratch_unresolved`. Print it in Step 7 and continue; do not delete a guessed path. No active adapter stays quiet. |
+| A scratchpad entry cannot be removed | `session_scratch_incomplete` in `.warnings[]` | Print it in Step 7 and continue; the entry stays for the operator to inspect. |
 | Residual-sweep artifact retained or removal failed | Any of `.data.retained_worktrees`, `.data.retained_state_files`, `.data.retained_artifacts`, or `.data.failed_removals` is non-empty | Not an abort — Step 5 exits 0 with `status: "partial"`. Report every path/reason in Step 7. Inspect dirty worktrees before commit/discard; attribute or safely remove legacy state/artifacts manually; retry failed removals with the matching guarded cleanup command. |
 | PR number not derivable from current branch | `gh pr view` fails | Ask the user for the PR number explicitly. |
 | Hook ran but did not clean | `WORKTREE_GONE=0` after sync despite hook active | Fall through to rimba-binary or shell strategy. No abort. |

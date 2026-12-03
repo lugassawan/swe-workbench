@@ -655,6 +655,19 @@ def complete_follow_up(request: dict[str, object], request_path: Path, cwd: Path
     journal_request(request_path, request)
 
 
+def checked_warnings(value: object) -> list[dict[str, str]]:
+    """Return residual warnings only when each is a plain code/message record."""
+
+    if not isinstance(value, list) or any(
+        not isinstance(item, dict)
+        or set(item) != {"code", "message"}
+        or not all(isinstance(text, str) for text in item.values())
+        for item in value
+    ):
+        raise CleanupError("cleanup request residual result is invalid")
+    return value
+
+
 def result_envelope(request: dict[str, object]) -> Envelope:
     """Render the stable execute response from its persisted journal."""
 
@@ -674,7 +687,7 @@ def result_envelope(request: dict[str, object]) -> Envelope:
         "residual_none": residual_none,
         "follow_up": request["follow_up"],
     }
-    return Envelope(residual_status, data, [])
+    return Envelope(residual_status, data, checked_warnings(request.get("residual_warnings", [])))
 
 
 def execute_request(request_id: str, as_harness: str, session_env: str) -> Envelope:
@@ -700,6 +713,7 @@ def execute_request(request_id: str, as_harness: str, session_env: str) -> Envel
                 residuals = sweep_residuals(request, cwd)
                 request["residual_none"] = residuals["data"]["residual_none"]
                 request["residual_status"] = residuals["status"]
+                request["residual_warnings"] = checked_warnings(residuals.get("warnings", []))
                 request["progress"]["residuals_swept"] = True
                 journal_request(path, request)
             delete_branches(request, path, cwd)

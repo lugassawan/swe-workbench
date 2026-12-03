@@ -43,6 +43,8 @@ The primary's foreign lease permits only this sealed command shape. After it ret
 
 Render the checked execute envelope already returned by that Bash call; do not shell out to inspect it. Report `worktree_removed`, `residual_none`, `local_branch_deleted`, and `remote_branch_deleted` as the target cleanup outcomes, then state `main_sync_skipped: true` as `sync skipped — foreign primary lease`. The response is target-specific, so it does not invent global worktree counts.
 
+Print `⚠ Warnings:` plus one `- <message>` per `.warnings[]` entry, only when `.warnings` is non-empty. Warnings inform; they never reopen a completed request.
+
 ## Failure and retry
 
 The main sync is intentionally skipped, but merge validation, target cleanliness, lease protection, ordered removal, residual sweep, and branch deletion remain enforced by the sealed request. Preparation or execution failure is fail-closed: do not use rimba cleanup, shell fallback, bulk cleanup, a helper worktree, or a manual fresh session. Retry an interrupted or failed execution with the same prepared request ID; its journal makes the ordered target cleanup resumable.

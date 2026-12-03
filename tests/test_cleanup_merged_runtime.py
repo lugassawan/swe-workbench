@@ -526,6 +526,49 @@ def test_execute_replays_completed_result_idempotently(tmp_path: Path) -> None:
     assert json.loads(second.stdout) == json.loads(first.stdout)
 
 
+@pytest.mark.parametrize(
+    ("harness", "codes"),
+    # The fixture's session id is no UUID, so Claude's scratchpad cannot be resolved.
+    [("claude", ["session_scratch_unresolved"]), ("pi", [])],
+)
+def test_execute_reports_the_residual_sweep_warnings(
+    tmp_path: Path, harness: str, codes: list[str]
+) -> None:
+    primary, _, _, state_dir, handoff_dir, response, request_id = _prepare_linked_request(tmp_path, harness)
+    arguments = (primary, state_dir, handoff_dir, tmp_path / "fake-bin", response, request_id)
+
+    first = _execute(*arguments, harness=harness)
+    replay = _execute(*arguments, harness=harness)
+
+    assert first.returncode == 0, first.stderr
+    payload = json.loads(first.stdout)
+    assert [warning["code"] for warning in payload["warnings"]] == codes
+    assert json.loads(replay.stdout) == payload
+
+
+@pytest.mark.parametrize("stored", [None, "not-a-list", [{"code": "only"}]])
+def test_execute_replay_checks_the_journaled_warnings(tmp_path: Path, stored: object) -> None:
+    primary, _, _, state_dir, handoff_dir, response, request_id = _prepare_linked_request(tmp_path)
+    arguments = (primary, state_dir, handoff_dir, tmp_path / "fake-bin", response, request_id)
+    assert _execute(*arguments).returncode == 0
+    path = _request_path(state_dir, request_id)
+    request = json.loads(path.read_text())
+    if stored is None:
+        del request["residual_warnings"]  # a journal written before warnings were kept
+    else:
+        request["residual_warnings"] = stored
+    handoff_state.write_atomic(path, json.dumps(request))
+
+    replay = _execute(*arguments)
+
+    if stored is None:
+        assert replay.returncode == 0, replay.stderr
+        assert json.loads(replay.stdout)["warnings"] == []
+    else:
+        assert replay.returncode != 0
+        assert "residual result is invalid" in replay.stderr
+
+
 def test_execute_handles_already_absent_remote_branch_as_success(tmp_path: Path) -> None:
     primary, _, remote, state_dir, handoff_dir, response, request_id = _prepare_linked_request(tmp_path)
     subprocess.run(

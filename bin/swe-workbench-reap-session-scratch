@@ -2,6 +2,14 @@
 # swe-workbench-reap-session-scratch
 # Clear a verified current-session scratch target without removing the target directory.
 # Usage: swe-workbench-reap-session-scratch
+# Stdout is always these two lines, and the exit status is always 0:
+#   SWEPT_SESSION_FILES=<entries removed>
+#   SESSION_SCRATCH_OUTCOME=resolved|incomplete|inactive|unsupported|unresolved
+#     resolved    the target was verified and every entry was removed
+#     incomplete  the target was verified but at least one entry could not be removed
+#     inactive    no adapter recognises this process
+#     unsupported the one active platform has no scratch contract by design
+#     unresolved  a scratch target may exist but was not verified; nothing was removed
 
 set -euo pipefail
 
@@ -15,9 +23,12 @@ note() {
 }
 
 SWEPT=0
+# Loud by default: a reject path added later reports itself without opting in.
+OUTCOME=unresolved
 
 emit() {
   printf 'SWEPT_SESSION_FILES=%s\n' "$SWEPT"
+  printf 'SESSION_SCRATCH_OUTCOME=%s\n' "$OUTCOME"
   exit 0
 }
 
@@ -36,30 +47,41 @@ ACTIVE_OUTPUT=
 CURRENT_OUTPUT=
 trap 'rm -f -- "${CURRENT_OUTPUT:-}" "${ACTIVE_OUTPUT:-}"' EXIT
 
+# Every adapter is asked before anything is decided, so the outcome cannot depend
+# on discovery order. Any status but 3 (inactive) counts as an active platform.
 ACTIVE_COUNT=0
+ACTIVE_STATUS=0
+ACTIVE_ADAPTER=
 for adapter in "${ADAPTERS[@]+"${ADAPTERS[@]}"}"; do
   [[ -f "$adapter" && -x "$adapter" ]] || reject "invalid packaged adapter: $adapter"
   adapter_output=$(mktemp "${TMPDIR:-/tmp}/swe-workbench-session-scratch.XXXXXX") || reject "cannot preserve adapter output — skipping"
   CURRENT_OUTPUT=$adapter_output
-  if "$adapter" > "$adapter_output"; then
-    if [[ "$ACTIVE_COUNT" -eq 0 ]]; then
-      ACTIVE_OUTPUT=$CURRENT_OUTPUT
-      CURRENT_OUTPUT=
-    else
-      rm -f -- "$CURRENT_OUTPUT"
-      CURRENT_OUTPUT=
-    fi
-    ACTIVE_COUNT=$((ACTIVE_COUNT + 1))
+  status=0
+  "$adapter" > "$adapter_output" || status=$?
+  if [[ "$status" -ne 3 && "$ACTIVE_COUNT" -eq 0 ]]; then
+    ACTIVE_OUTPUT=$CURRENT_OUTPUT
+    ACTIVE_STATUS=$status
+    ACTIVE_ADAPTER=${adapter##*/}
   else
-    status=$?
     rm -f -- "$CURRENT_OUTPUT"
-    CURRENT_OUTPUT=
-    [[ "$status" -eq 3 ]] || reject "adapter ${adapter##*/} could not resolve a safe target — skipping"
   fi
+  CURRENT_OUTPUT=
+  [[ "$status" -eq 3 ]] || ACTIVE_COUNT=$((ACTIVE_COUNT + 1))
 done
 
-[[ "$ACTIVE_COUNT" -gt 0 ]] || reject "no active session scratch adapter — skipping"
+if [[ "$ACTIVE_COUNT" -eq 0 ]]; then
+  OUTCOME=inactive
+  reject "no active session scratch adapter — skipping"
+fi
 [[ "$ACTIVE_COUNT" -eq 1 ]] || reject "multiple active session scratch adapters — skipping"
+case "$ACTIVE_STATUS" in
+  0) ;;
+  5)
+    OUTCOME=unsupported
+    reject "adapter $ACTIVE_ADAPTER has no session scratch contract — skipping"
+    ;;
+  *) reject "adapter $ACTIVE_ADAPTER could not resolve a safe target — skipping" ;;
+esac
 
 RECORDS=()
 while IFS= read -r record || [[ -n "$record" ]]; do
@@ -136,11 +158,13 @@ if [[ -e "$CANON_TARGET_NOW/.git" || -L "$CANON_TARGET_NOW/.git" ]]; then
   reject "refusing to touch session scratch containing .git — skipping"
 fi
 
+OUTCOME=resolved
 shopt -s nullglob dotglob
 for entry in "$CANON_TARGET_NOW"/*; do
   if rm -rf -- "$entry" 2>/dev/null; then
     SWEPT=$((SWEPT + 1))
   else
+    OUTCOME=incomplete
     note "failed to remove $entry — leaving it in place"
   fi
 done
