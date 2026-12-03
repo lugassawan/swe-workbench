@@ -293,6 +293,24 @@ def test_hook_malformed_request(payload):
 
 
 @pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            b'"permission_mode": "plan"',
+            b'"permission_mode": "default", "permission_mode": "plan"',
+        ),
+        (b'"code": "echo safe"', b'"code": "rm file", "code": "echo safe"'),
+        (b'"hook_event_name":', b'"extra": NaN, "hook_event_name":'),
+    ],
+)
+def test_hook_rejects_ambiguous_otherwise_valid_json(old, new):
+    payload = encode(request()).replace(old, new, 1)
+    assert payload != encode(request())
+    assert hook.approves(json.loads(payload))
+    assert run_hook(payload) == ""
+
+
+@pytest.mark.parametrize(
     ("code", "allowed"),
     [
         ("/usr/bin/head -c 65536 /dev/zero", True),

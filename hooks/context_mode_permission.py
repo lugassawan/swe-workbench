@@ -144,10 +144,6 @@ def _stdout_budget(words: list[str]) -> int | None:
     return n if n <= 65536 else None
 
 
-def is_read_only_command(words: list[str]) -> bool:
-    return _stdout_budget(words) is not None
-
-
 def is_read_only_shell(code: str) -> bool:
     try:
         commands = parse_commands(code)
