@@ -1,8 +1,8 @@
 # Plugin platform decisions — the task subagent dispatcher
 
 Rulings on `task`, the first-party subagent dispatcher (`pi/extensions/subagent.ts`):
-why it exists alongside the `pi-subagents` package, its recursion guards, and the
-model-dispatch policy it enforces. Recorded here so they don't have to be re-litigated.
+why it exists alongside the `pi-subagents` package, its recursion guards, the
+model-dispatch policy it enforces, and the opt-in durable engine. Recorded here so they don't have to be re-litigated.
 Sibling rulings live in the other topic docs (indexed in
 `docs/README.md`).
 
@@ -191,3 +191,103 @@ fails, the bounded head/tail response still succeeds. Artifacts are retained onl
 Pi session (up to eight) and are deleted at session shutdown. Dispatch details contain local metadata such as
 profile, effort, aggregate usage, and truncation state; they never include prompts, code,
 credentials, repository paths, or remote telemetry.
+
+## 3. Durable dispatch on Pi Durable — opt-in, **deferred** as the default
+
+**Ruling: DEFER.** `task` keeps the `pi -p` child from §1 as its default. A second engine built on
+`@earendil-works/pi-durable` sits behind `SWE_WORKBENCH_PI_DURABLE=1`; any other value leaves the
+default path, its argv and its tool schema as they were. The polarity is the opposite of
+`SWE_WORKBENCH_PI_TOOLS`, which is set to `0` to turn tools off (and then removes this surface too).
+
+### Enabling it
+
+The engine needs exactly `@earendil-works/pi-durable@1.7.0`, resolvable from the installed package:
+
+```
+npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0
+```
+
+Do not run `npm install` inside the package itself. It is a devDependency there, so `--omit=dev`
+installs nothing, and without that flag npm adds physical copies of packages Pi already provides.
+If the package is absent or another version, `task` fails with an error naming it. It never falls
+back to the default engine silently.
+
+### What it adds
+
+- Each dispatch is a durable task owning a child conversation. Parallel calls share one owner, and
+  Esc aborts every foreground task.
+- `background: true` returns a task id at once, with no time limit. `task_status` lists, fetches and
+  cancels tasks, and a message is posted when one settles. That message quotes a short preview of
+  the child's output and labels it untrusted.
+- If the parent dies, the next start of the same session resumes unfinished tasks. `read`, `grep`,
+  `find` and `ls` rerun; `bash`, `write` and `edit` do not rerun and report `interrupted`. A resumed
+  foreground task gets a new 15-minute limit. A task that finished just before the crash is not
+  announced, but `task_status` still lists it.
+
+### What it preserves
+
+The child receives the same composed prompt (so the same skill preload), the same model and effort
+from `resolveTargetDispatch`, and the same dispatch profile, output cap and overflow artifacts. Its
+tools are an allowlist, so `task`, `subagent`, `task_status` and the memory tools cannot appear.
+`bash_guard.sh` still blocks a nested `pi -p`.
+
+### Storage
+
+- **Key:** the Pi session id when it is a safe path segment, otherwise its SHA-256, under
+  `<agent dir>/swe-workbench/durable/<key>/` in a `0700` directory. A session with no session file
+  uses memory storage and cannot resume.
+- **Orphans:** swept at session start, only while the flag is on. A store goes when its session file
+  is gone, its pi-durable version differs, it has not been opened for 14 days, or it has had no
+  metadata for a day. A store with a live lock is never touched. Turning the flag off leaves the
+  stores in place; delete the `durable/` directory by hand.
+- **One writer:** pi-durable does no cross-process locking, so a lock file does. A live holder is a
+  hard error. A lock is stale only when it names this host and a pid that no longer exists, so a
+  reused pid errs towards refusing.
+
+### What it costs
+
+- **Other extensions' gates do not see the child's tool calls.** Durable tool calls never emit Pi's
+  `tool_call` event. This package re-applies its own three gates (security guards, handoff
+  ownership, plan phase) by wrapping `bash`, `write` and `edit`. A permission or sandbox extension
+  the user installed is not applied. pi-durable has its own `beforeTool` hook, but it is not Pi's
+  event.
+- **No process isolation.** A child that crashes the runtime or exhausts memory takes the parent
+  with it.
+- **Less context.** The child gets only the composed agent prompt: no Pi base system prompt, no
+  `AGENTS.md` or other context files, no swe-workbench preamble.
+- **Data at rest.** Prompts, transcripts and tool results, including anything the child read, are
+  written to disk. The default path persists none of that. A smoke run left about 2.3 MB after
+  seven `reviewer` dispatches.
+- The handoff gate checks the parent's session id, since the child acts on its behalf.
+- Background dispatches, and resumed ones, get no full-preload retry.
+- `grep`, `find` and `ls` are the host's own tool factories, with the host's `rg` and `fd` needs.
+
+Model requests go through Pi's model registry, so the engine holds no credential and none reaches
+storage.
+
+### What was exercised
+
+- Automated tests with pi-ai's faux provider, including a `SIGKILL` of the parent followed by a
+  resume.
+- A real Pi 1.7.0 host with a scripted model, against a packaged install: foreground, the guard
+  block inside a child, background and its notice, abort during a parallel fan-out, and `kill -9`
+  followed by `--continue`.
+- A real provider (`anthropic/claude-haiku-5-5`): foreground, background, and `kill -9` then resume.
+  The resumed parent kept working although its original `task` call had no result.
+- Not exercised: Esc in the interactive TUI (abort was sent over RPC mode), a background task
+  actually running past 15 minutes (tested with a shortened limit), and other providers.
+
+### Why defer, and what would change it
+
+pi-durable's README opens with "Experimental. The API changes without notice between releases."
+Eight of the fifteen releases from 1.0.0 to 1.7.0 (2026-10-01 to 2026-11-27) list breaking changes,
+hence the exact pin. Make it the default only when all of these hold:
+
+1. pi-durable drops the experimental label, or the engine ships inside `pi-coding-agent`.
+2. Two consecutive minor releases list no breaking changes.
+3. A durable child's tool calls reach Pi's `tool_call` handlers, so every installed gate applies.
+4. A durable child can be given the same context as a `pi -p` child.
+5. The data-at-rest cost has an accepted retention policy.
+
+Not evaluated: `pi-coding-agent`'s own `createAgentSession` can run a child session in-process with
+extensions loaded. Compare it against these criteria before adopting pi-durable.
