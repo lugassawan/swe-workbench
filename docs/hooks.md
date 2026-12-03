@@ -1,5 +1,52 @@
 # Plugin platform decisions — hooks.json wiring
 
+## Opt-in context-mode approval
+
+Claude Code users on macOS or Linux can opt in to a conservative plan-mode
+`PermissionRequest` hook for `mcp__plugin_context-mode_context-mode__ctx_execute`.
+It is disabled by default. Start Claude Code with:
+
+```sh
+SWE_WORKBENCH_CONTEXT_MODE_READONLY=1 claude
+```
+
+To disable it, unset the variable and restart Claude Code. No settings are edited.
+The hook needs `python3` and an installed context-mode server. It only grants
+foreground shell requests in plan mode, with known input fields and syntax.
+Pi does not use this Claude Code permission hook.
+
+### Approved example
+
+```sh
+/usr/bin/grep -rn foo src | /usr/bin/head -20
+```
+
+External commands must use exact system paths; bare `grep`, for example, still
+requires normal permission handling. Supported paths and options are:
+
+| Command | Accepted options |
+|---|---|
+| `/usr/bin/grep` | Short flags `E F i v n c l q r h H s x w`, optional `--`, then pattern and files |
+| `/usr/bin/sed` | `-n` and a numeric `Np` or `N,Mp` script, then files |
+| `/usr/bin/head`, `/usr/bin/tail` | Numeric `-n N`, `-c N`, `-nN`, `-cN`, or `-N` |
+| `/usr/bin/cut` | One `-b`, `-c`, or `-f` numeric range list; field mode also permits `-d CHAR` and `-s` |
+| `/usr/bin/wc` | Short flags `c l w` |
+| `/bin/ls`, `/usr/bin/ls` | Short flags `a A l h d F` |
+| `cd`, `echo` | `cd` takes one absolute path; `echo` takes literal non-option arguments |
+
+Options precede operands. Plain literal paths are allowed, but filenames starting
+with `-` must be written as `./-name`. Unsupported options, active globbing,
+redirects, substitutions, background commands, and uncertain shell syntax receive
+no grant from this hook. Another permission or hook can still authorize the call.
+
+**Security boundary:** enabling this feature permits reads of any file accessible
+to the process, including credentials, private files, and symlink targets outside
+the workspace. It is not a sandbox or confidentiality filter. It assumes the
+context-mode runtime, shell and startup configuration, inherited environment,
+Python, shell builtins, and exact system binaries are trusted. Context-mode may
+write its own temporary files or index output; reads may have filesystem effects.
+Do not enable this when those assumptions or unrestricted file reads are unsafe.
+
 Rulings on `hooks/hooks.json` wiring and what its entries may carry. Recorded here so
 they don't have to be re-litigated. Sibling rulings live in the other topic docs (indexed in
 `docs/README.md`).

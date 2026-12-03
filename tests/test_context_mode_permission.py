@@ -261,6 +261,20 @@ def test_hook_does_not_probe_path(tmp_path):
     assert not marker.exists()
 
 
+def test_documented_example_matches_policy():
+    root = HOOK_PATH.parent.parent
+    docs = (root / "docs" / "hooks.md").read_text()
+    tests_docs = (root / "tests" / "README.md").read_text()
+    example = "/usr/bin/grep -rn foo src | /usr/bin/head -20"
+    assert f"### Approved example\n\n```sh\n{example}\n```" in docs
+    assert hook.is_read_only_shell(example)
+    assert OPT_IN in docs
+    assert (
+        "python3 -m pytest tests/test_context_mode_permission.py tests/test_hooks_json_wiring.py tests/test_validate.py -q"
+        in tests_docs
+    )
+
+
 def test_hook_unsupported_platform_and_exception(monkeypatch, capsys):
     monkeypatch.setenv(OPT_IN, "1")
     monkeypatch.setattr(hook.sys, "platform", "win32")

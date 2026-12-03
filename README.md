@@ -45,6 +45,10 @@ The GitHub-facing commands shell out to the [GitHub CLI](https://cli.github.com/
 
 Full reference tables → [docs/catalog.md](docs/catalog.md). Extending guide and philosophy → [docs/extending.md](docs/extending.md). Runtime dependencies → [docs/dependencies.md](docs/dependencies.md).
 
+An optional Claude Code plan-mode hook can reduce context-mode prompts for a
+restricted command set; it is off by default. Read the [security boundary and
+opt-in instructions](docs/hooks.md#opt-in-context-mode-approval) before enabling it.
+
 ## Secret detection
 
 Every `Write` and `Edit` tool call is scanned for hardcoded secrets (GitHub

@@ -10,6 +10,13 @@
 
 Install them via `/plugin marketplace add …` + `/plugin install …` before using the `swe-workbench:workflow-development` skill.
 
+## Context-mode approval (optional)
+
+The opt-in plan-mode permission hook requires the context-mode MCP server and
+`python3` on Claude Code's hook PATH. It supports trusted macOS/Linux shell
+environments only; the plugin does not install context-mode. See the
+[hook instructions and security boundary](hooks.md#opt-in-context-mode-approval).
+
 ## Browser automation (optional, feature-gated)
 
 The following MCP servers enable browser-driven E2E testing and console/network diagnostics. All three are **optional** and **hard-gated**: if the required server is absent when a browser feature is invoked, the command returns a `BLOCKED:` message with a per-backend install hint rather than silently degrading.

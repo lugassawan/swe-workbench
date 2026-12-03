@@ -1762,6 +1762,7 @@ HOOK_PI_STATUS = {
     "bash_guard.sh": "wired",
     "secret_guard.py": "wired",
     "handoff_guard.py": "n/a",
+    "context_mode_permission.py": "n/a",
     "workflow_resume_hint.sh": "wired",
     "memory_hint.sh": "wired",
     "skill_autoload_hint.sh": "wired",
