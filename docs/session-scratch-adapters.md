@@ -49,22 +49,24 @@ Stdout is always exactly these two lines, on every path:
 
 ```text
 SWEPT_SESSION_FILES=<n>
-SESSION_SCRATCH_OUTCOME=resolved|inactive|unsupported|unresolved
+SESSION_SCRATCH_OUTCOME=resolved|incomplete|inactive|unsupported|unresolved
 ```
 
 `SWEPT_SESSION_FILES` is a top-level entry count, not a recursive file count.
 
 | Outcome | Meaning | Residual sweep |
 |---|---|---|
-| `resolved` | The target passed every guard and its entries were processed | Quiet |
+| `resolved` | The target passed every guard and every entry was removed | Quiet |
+| `incomplete` | The target passed every guard, but an entry could not be removed | Warns |
 | `inactive` | No adapter recognises this process | Quiet |
 | `unsupported` | The one active platform has no scratch contract by design | Quiet |
 | `unresolved` | A scratchpad may exist but was not verified; nothing was removed | Warns |
 
 `unresolved` is the default, so a rejection path added later is loud without opting in. The
 sweep also warns when the outcome line is missing or unknown, or the reaper exits non-zero.
-The warning (`session_scratch_unresolved`) makes the sweep's `status` `partial` and
-`residual_none` `false`; it never blocks cleanup.
+The warning is `session_scratch_incomplete` for `incomplete` and
+`session_scratch_unresolved` otherwise. Either makes the sweep's `status` `partial` and
+`residual_none` `false`; neither blocks cleanup.
 
 ## Adapter discovery
 
@@ -237,7 +239,7 @@ residual sweep discards the diagnostics, so run the reaper directly to read them
 | Zero or multiple candidates | `unresolved` | Zero-count no-op |
 | Unsafe root or target | `unresolved` | Zero-count no-op |
 | Target disappears before removal | `unresolved` | Zero-count no-op |
-| One entry fails removal | `resolved` | Continue with the rest; count only successes |
+| One entry fails removal | `incomplete` | Continue with the rest; count only successes |
 
 No adapter failure can abort `swe-workbench:workflow-cleanup-merged` or suppress either
 output line.
@@ -254,8 +256,9 @@ output line.
   `shell=True`.
 - `tests/test_session_scratch_adapters.py` — adapter contracts. Per platform: active and
   inactive detection, native ID grammar, native root and candidate shape, zero and
-  ambiguous candidates, line-breaking value rejection, descriptor compliance, and (for
-  Pi) proof that `PI_SESSION_FILE` cannot authorize a target.
+  ambiguous candidates, line-breaking value rejection, descriptor compliance, hashed-path
+  derivation (including hash tool choice and failure, and that another session's directory
+  is never picked), and (for Pi) proof that `PI_SESSION_FILE` cannot authorize a target.
 - `tests/conftest.py` — `_CLEAN_ENV` strips *both* `CLAUDE_CODE_SESSION_ID` and
   `PI_SESSION_ID`, so a suite run inside a live session can never resolve and wipe that
   session's real scratchpad. Tests opt in with fake marker values.

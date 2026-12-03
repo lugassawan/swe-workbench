@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import _CLEAN_ENV, _clean_environment
+from conftest import _CLEAN_ENV, _clean_environment, real_tool_path
 
 BIN = Path(__file__).parent.parent / "bin"
 CLAUDE_ADAPTER = BIN / "swe-workbench-session-scratch-adapter-claude"
@@ -83,7 +83,8 @@ def make_tool_path(directory: Path, *tools: str) -> str:
     """A PATH holding only the named tools, so hash tool lookup is controllable."""
     directory.mkdir()
     for tool in ("bash", "id", "tr", "grep", *tools):
-        real = shutil.which(tool)
+        # Never wrap a version-manager shim: with this PATH it would call itself.
+        real = real_tool_path(tool, required=False)
         if real is None:
             pytest.skip(f"{tool} is not installed")
         shim = directory / tool
@@ -313,6 +314,28 @@ def test_claude_adapter_derives_hashed_scratchpad(session_id: str) -> None:
         adapter_id="claude",
         root=CLAUDE_ROOT,
         candidates=(Path(f"s/{HASHED_NAMES[session_id]}/scratchpad"),),
+    )
+
+
+@pytest.mark.parametrize("own_exists", [False, True])
+def test_claude_adapter_never_picks_another_sessions_hashed_scratchpad(
+    own_exists: bool,
+) -> None:
+    make_hashed_scratchpad("00000000-0000-4000-8000-000000000041")
+    if own_exists:
+        make_hashed_scratchpad()
+
+    result = run_adapter(
+        CLAUDE_ADAPTER, {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION_ID}
+    )
+
+    if not own_exists:
+        assert result.returncode == 4
+        assert result.stdout == ""
+        return
+    assert result.returncode == 0, result.stderr
+    assert parse_descriptor(result.stdout).candidates == (
+        Path(f"s/{HASHED_NAMES[CLAUDE_SESSION_ID]}/scratchpad"),
     )
 
 

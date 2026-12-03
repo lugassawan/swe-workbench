@@ -962,6 +962,14 @@ SESSION_SCRATCH_WARNING = {
 }
 
 
+SESSION_SCRATCH_INCOMPLETE_WARNING = {
+    "code": "session_scratch_incomplete",
+    "message": (
+        "some session scratchpad entries could not be removed (cleanup continued)"
+    ),
+}
+
+
 class TestSessionScratchOutcomeWarning:
     def _sweep(self, tmp_path, n, **reaper_options) -> subprocess.CompletedProcess:
         repo = _build_repo(tmp_path)
@@ -1005,6 +1013,23 @@ class TestSessionScratchOutcomeWarning:
         result = self._sweep(tmp_path, _unique_n(), outcome=outcome)
 
         _assert_contract(result, "0", "0", "1")
+
+    @pytest.mark.parametrize("swept_count", [0, 2])
+    def test_entries_left_behind_are_never_reported_clean(
+        self, tmp_path, swept_count
+    ):
+        result = self._sweep(
+            tmp_path, _unique_n(), swept_count=swept_count, outcome="incomplete"
+        )
+
+        _assert_contract(
+            result,
+            "0",
+            "0",
+            "0",
+            swept_ssf=str(swept_count),
+            warnings=[SESSION_SCRATCH_INCOMPLETE_WARNING],
+        )
 
     def test_swept_count_is_read_from_two_line_output(self, tmp_path):
         result = self._sweep(tmp_path, _unique_n(), swept_count=3, outcome="resolved")

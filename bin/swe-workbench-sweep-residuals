@@ -41,7 +41,8 @@
 #   data.residual_none        — true iff every count above is 0, every array is empty and
 #                               there are no warnings
 #   warnings                  — [{code, message}]: invalid_repo_scope,
-#                               session_scratch_unresolved (never blocks the sweep)
+#                               session_scratch_unresolved, session_scratch_incomplete
+#                               (a warning never blocks the sweep)
 # status is "partial" whenever a retained_*/failed_removals array or warning is non-empty,
 # "ok" otherwise. Always exits 0 — the caller's cleanup chain must never abort mid-sweep; a
 # genuine partial failure is expressed through status/data, not the exit code.
@@ -801,6 +802,9 @@ done < <(printf '%s\n' "$SESSION_SCRATCH_OUT")
 # from "never looked". A failed reaper leaves the outcome empty and warns too.
 case "$SESSION_SCRATCH_OUTCOME" in
   resolved|inactive|unsupported) ;;
+  incomplete)
+    WARNINGS+=("$(jq -cn --arg code "session_scratch_incomplete" --arg message "some session scratchpad entries could not be removed (cleanup continued)" '{code: $code, message: $message}')")
+    ;;
   *)
     WARNINGS+=("$(jq -cn --arg code "session_scratch_unresolved" --arg message "session scratchpad could not be resolved; its contents were left in place (cleanup continued)" '{code: $code, message: $message}')")
     ;;

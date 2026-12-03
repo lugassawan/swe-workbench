@@ -548,7 +548,7 @@ def test_partial_removal_counts_only_successful_entries(tmp_path: Path) -> None:
     result = run_reaper(script, env_overrides={"PATH": f"{fake_bin}:{os.environ['PATH']}"})
 
     assert result.returncode == 0
-    assert parse_output(result.stdout) == (1, "resolved")
+    assert parse_output(result.stdout) == (1, "incomplete")
     assert not removable.exists()
     assert protected.exists()
     assert "failed to remove" in result.stderr

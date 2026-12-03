@@ -486,6 +486,12 @@ def test_cleanup_merged_report_prints_sweep_warnings_only_when_present() -> None
     assert ".warnings[]" in step7
     assert "only when `.warnings` is non-empty" in " ".join(step7.split())
     assert "session_scratch_unresolved" in failure_table
+    assert "session_scratch_incomplete" in failure_table
+
+    leased_report = _leased_anchor_route().split("## Report")[1].split("## Failure and retry")[0]
+    assert "⚠ Warnings:" in leased_report
+    assert "- <message>" in leased_report
+    assert "only when `.warnings` is non-empty" in leased_report
 
 
 def test_session_scratch_cleanup_is_platform_neutral() -> None:

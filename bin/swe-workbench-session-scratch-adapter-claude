@@ -3,8 +3,8 @@
 #   <project>/<session>/scratchpad   (per-project layout)
 #   s/<12 digits>/scratchpad         (hashed layout)
 # The digits are the first 8 bytes of SHA-256(lowercased session id), big-endian,
-# mod 10^12. Exactly one of the two must exist, and `s/` is never globbed. The core
-# owns deletion after independently validating this descriptor.
+# mod 10^12. Exactly one candidate must exist across both, and `s/` is never globbed.
+# The core owns deletion after independently validating this descriptor.
 # Usage: swe-workbench-session-scratch-adapter-claude
 
 set -euo pipefail
