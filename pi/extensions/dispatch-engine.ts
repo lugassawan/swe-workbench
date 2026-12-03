@@ -37,8 +37,10 @@ export interface DurableDispatchEngine extends DispatchEngine {
   get(ctx: ExtensionContext, id: number): Promise<DurableTaskDetail | undefined>;
   cancel(ctx: ExtensionContext, id: number): Promise<boolean>;
   wait(ctx: ExtensionContext, id: number): Promise<DurableTaskDetail>;
-  /** Continues whatever an earlier process left unfinished; returns those tasks. */
-  resume(ctx: ExtensionContext): Promise<DurableTaskDetail[]>;
+  /** Hears about work an earlier process left unfinished, however its storage came to be opened. */
+  onResumed(listener: (ctx: ExtensionContext, tasks: DurableTaskDetail[]) => void): void;
+  /** Sweeps orphaned storage and reopens this session's, if it has any. */
+  resume(ctx: ExtensionContext): Promise<void>;
   close(): Promise<void>;
 }
 

@@ -4,7 +4,7 @@ import type { TaskId, TaskRecord } from "@earendil-works/pi-durable";
 import { createChildGate } from "./child-gate.ts";
 import type { DispatchCall, DurableDispatchEngine, DurableTaskDetail } from "./dispatch-engine.ts";
 import { loadDurableSdk, PI_DURABLE_VERSION, type DurableSdk } from "./durable-sdk.ts";
-import { openDurableSession, type DurableSession } from "./durable-session.ts";
+import { openDurableSession, scanDispatches, type DispatchRecord, type DurableSession } from "./durable-session.ts";
 import { durableRoot, sessionStorageKey, storeExists, sweepOrphans } from "./durable-store.ts";
 import { DISPATCH_KIND, type DispatchInput, type DispatchResult } from "./durable-task.ts";
 import type { RunGuard } from "./guard-runner.ts";
@@ -19,6 +19,7 @@ export interface DurableEngineOptions {
   readonly loadSdk?: () => Promise<DurableSdk>;
   readonly runGuard?: RunGuard;
   readonly timeoutMs?: number;
+  readonly pageSize?: number;
 }
 
 type AnyRecord = TaskRecord<unknown, unknown, unknown>;
@@ -52,14 +53,43 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
   const gate = createChildGate(options.root, { runGuard: options.runGuard });
   const sessions = new Map<string, Promise<DurableSession>>();
   const deadlines = new Set<NodeJS.Timeout>();
+  const pageSize = options.pageSize ?? 500;
   let loading: Promise<DurableSdk> | undefined;
+  let resumed: (ctx: ExtensionContext, tasks: DurableTaskDetail[]) => void = () => {};
+
+  const records = async (open: DurableSession): Promise<AnyRecord[]> =>
+    (await scanDispatches(open.harness, background(open), pageSize)) as DispatchRecord[] as AnyRecord[];
+
+  /**
+   * Runs once, when a session's storage is first opened: whatever an earlier process left behind
+   * is about to be scheduled, so it is bounded and reported before anything else happens.
+   */
+  async function adopt(open: DurableSession, ctx: ExtensionContext): Promise<DurableSession> {
+    const unfinished = (await records(open)).filter((record) => record.state.status !== "terminal");
+    if (unfinished.length === 0) return open;
+    // A foreground task has lost the caller that bounded it; background work never had one.
+    for (const record of unfinished.filter((candidate) => candidate.background !== true)) {
+      const deadline = setTimeout(() => {
+        open.harness.abortTask(record.id, background(open)).catch(() => {});
+      }, timeoutMs);
+      deadlines.add(deadline);
+      open.harness.waitForTask(record.id, background(open))
+        .finally(() => { clearTimeout(deadline); deadlines.delete(deadline); })
+        .catch(() => {});
+    }
+    open.harness.resume();
+    resumed(ctx, unfinished.map(detailOf));
+    return open;
+  }
 
   async function session(ctx: ExtensionContext): Promise<DurableSession> {
     const key = sessionStorageKey(ctx.sessionManager.getSessionId());
     let opening = sessions.get(key);
     if (!opening) {
       loading ??= (options.loadSdk ?? loadDurableSdk)();
-      opening = loading.then((sdk) => openDurableSession({ sdk, gate, key, env }, ctx));
+      opening = loading
+        .then((sdk) => openDurableSession({ sdk, gate, key, env, pageSize }, ctx))
+        .then((open) => adopt(open, ctx));
       sessions.set(key, opening);
       opening.catch(() => { sessions.delete(key); loading = undefined; });
     }
@@ -96,13 +126,6 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
   async function find(open: DurableSession, id: number): Promise<AnyRecord | undefined> {
     const record = (await open.harness.getTask(id as unknown as TaskId, background(open))) as AnyRecord | undefined;
     return record?.kind === DISPATCH_KIND ? record : undefined;
-  }
-
-  async function records(open: DurableSession): Promise<AnyRecord[]> {
-    return open.harness.commit(
-      async (tx) => [...(await tx.scanTasks({ kind: DISPATCH_KIND }, 500)).items] as AnyRecord[],
-      background(open),
-    );
   }
 
   return {
@@ -162,24 +185,14 @@ export function createDurableEngine(options: DurableEngineOptions): DurableDispa
       return detailOf((await open.harness.waitForTask(id as unknown as TaskId, background(open))) as AnyRecord);
     },
 
+    onResumed(listener) {
+      resumed = listener;
+    },
+
     async resume(ctx) {
       const key = sessionStorageKey(ctx.sessionManager.getSessionId());
       sweepOrphans(durableRoot(env), { piDurableVersion: PI_DURABLE_VERSION, currentKey: key });
-      if (!ctx.sessionManager.getSessionFile() || !storeExists(durableRoot(env), key)) return [];
-      const open = await session(ctx);
-      const unfinished = (await records(open)).filter((record) => record.state.status !== "terminal");
-      // A resumed foreground task has lost the caller that bounded it; background work never had one.
-      for (const record of unfinished.filter((candidate) => candidate.background !== true)) {
-        const deadline = setTimeout(() => {
-          open.harness.abortTask(record.id, background(open)).catch(() => {});
-        }, timeoutMs);
-        deadlines.add(deadline);
-        open.harness.waitForTask(record.id, background(open))
-          .finally(() => { clearTimeout(deadline); deadlines.delete(deadline); })
-          .catch(() => {});
-      }
-      if (unfinished.length > 0) open.harness.resume();
-      return unfinished.map(detailOf);
+      if (ctx.sessionManager.getSessionFile() && storeExists(durableRoot(env), key)) await session(ctx);
     },
 
     async close() {

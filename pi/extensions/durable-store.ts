@@ -156,11 +156,16 @@ export function openStore(
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const release = acquireLock(directory);
   try {
+    const previous = readMeta(directory);
+    // The format is experimental, so storage another version wrote is discarded, not migrated.
+    if (previous && previous.piDurableVersion !== session.piDurableVersion) {
+      rmSync(storageDirectory, { recursive: true, force: true });
+    }
     mkdirSync(storageDirectory, { recursive: true, mode: 0o700 });
     const now = Date.now();
     const meta: StoreMeta = {
       version: 1, sessionFile: session.sessionFile, piDurableVersion: session.piDurableVersion,
-      createdAt: readMeta(directory)?.createdAt ?? now, lastOpenedAt: now,
+      createdAt: previous?.createdAt ?? now, lastOpenedAt: now,
     };
     writeAtomic(join(directory, META_FILE), JSON.stringify(meta));
   } catch (error) {

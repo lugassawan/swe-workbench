@@ -53,7 +53,7 @@ def _run_driver(tmp_path, source, config, *, env=None, timeout=90):
         timeout=timeout,
     )
     assert result.returncode == 0, f"driver failed: {result.stderr}"
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    return json.loads(result.stdout.strip().split("\n")[-1])  # U+2028 is data, not a break
 
 
 # Child gates: a durable child's tools must be stopped by what stops an exec child's.
@@ -193,6 +193,15 @@ out.reopenedAfterRelease = true;
 
 const lockOf = (key) => join(rootDir, key, "lock");
 const writeLock = (key, body) => { mkdirSync(join(rootDir, key), { recursive: true }); writeFileSync(lockOf(key), body); };
+const old = open("upgraded", { piDurableVersion: "1.6.0" });
+writeFileSync(join(old.storageDirectory, "left-over"), "1");
+old.release();
+const same = open("upgraded", { piDurableVersion: "1.6.0" });
+out.keptForSameVersion = existsSync(join(same.storageDirectory, "left-over"));
+same.release();
+const upgraded = open("upgraded");
+out.keptAcrossVersions = existsSync(join(upgraded.storageDirectory, "left-over"));
+upgraded.release();
 // A pid above any platform's pid ceiling, so no live process can hold it.
 const deadHolder = JSON.stringify({ pid: 2147483600, hostname: hostname(), nonce: "x" });
 writeLock("dead", deadHolder);
@@ -276,6 +285,11 @@ def test_store_is_private_and_records_its_session(store_result):
     assert meta["version"] == 1 and meta["piDurableVersion"] == "1.7.0"
     assert meta["sessionFile"].endswith("session.jsonl")
     assert {"createdAt", "lastOpenedAt"} <= meta.keys()
+
+
+def test_storage_from_another_pi_durable_version_is_discarded(store_result):
+    assert store_result["keptForSameVersion"] is True
+    assert store_result["keptAcrossVersions"] is False
 
 
 def test_a_live_lock_refuses_a_second_writer(store_result):
@@ -630,7 +644,9 @@ await first.engine.close();
 await lost;
 // Replay-unsafe bash would end the tasks on its own; a replayed model turn that hangs does not.
 const second = await fixture(config, { timeoutMs: 400 }, { hang: true });
-const resumed = await second.engine.resume(second.ctx);
+let resumed = [];
+second.engine.onResumed((_ctx, tasks) => { resumed = tasks; });
+await second.engine.resume(second.ctx);
 const foreground = resumed.find((task) => !task.background);
 out.foreground = (await second.engine.wait(second.ctx, foreground.id)).status;
 out.background = (await second.engine.get(second.ctx, background)).status;
@@ -639,6 +655,58 @@ await second.engine.close();
     )
     assert out["foreground"] == "aborted"
     assert out["background"] == "running"
+
+
+@requires_node
+def test_leftover_work_is_bounded_and_reported_however_the_session_is_opened(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const first = await fixture(config);
+const lost = first.engine.dispatch(first.input("bash:touch fg; sleep 30"), first.call()).catch(() => {});
+await until(() => existsSync(join(config.cwd, "fg")));
+await first.engine.close();
+await lost;
+// No resume() here: the startup resume failed or never ran, and a tool call opens the store.
+const second = await fixture(config, { timeoutMs: 400 }, { hang: true });
+const reports = [];
+second.engine.onResumed((_ctx, tasks) => reports.push(tasks.map((task) => task.id)));
+const listed = await second.engine.list(second.ctx);
+out.reports = reports;
+out.ids = listed.map((task) => task.id);
+out.status = (await second.engine.wait(second.ctx, listed[0].id)).status;
+await second.engine.resume(second.ctx);
+out.reportsAfter = reports.length;
+await second.engine.close();
+""",
+    )
+    assert out["reports"] == [out["ids"]]
+    assert out["status"] == "aborted"
+    assert out["reportsAfter"] == 1
+
+
+@requires_node
+def test_tasks_beyond_the_first_page_stay_visible_and_resume(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const first = await fixture(config, { pageSize: 2 });
+for (let i = 0; i < 4; i += 1) await first.engine.dispatch(first.input("say:done"), first.call());
+const late = await first.engine.submit(first.input("bash:touch late; sleep 30"), first.call());
+await until(() => existsSync(join(config.cwd, "late")));
+out.count = (await first.engine.list(first.ctx)).length;
+await first.engine.close();
+const second = await fixture(config, { pageSize: 2 }, { hang: true });
+const reports = [];
+second.engine.onResumed((_ctx, tasks) => reports.push(...tasks.map((task) => task.id)));
+await second.engine.resume(second.ctx);
+out.late = late;
+out.reports = reports;
+await second.engine.close();
+""",
+    )
+    assert out["count"] == 5
+    assert out["reports"] == [out["late"]]
 
 
 @requires_node
@@ -720,13 +788,14 @@ const handlers = {};
 const messages = [];
 const pi = {
   registerTool(tool) { tools[tool.name] = tool; },
+  registerCommand() {},
   on(event, handler) { (handlers[event] ??= []).push(handler); },
   sendMessage(message) { messages.push(message); },
 };
 const { registerSubagent } = await load("subagent.ts");
 registerSubagent(pi, config.repo, undefined, { engine });
 for (const handler of handlers.session_start) handler({}, ctx);
-await until(() => messages.length > 0);
+await until(() => messages.length > 1);
 const tasks = await engine.list(ctx);
 const status = await tools.task_status.execute("s", { action: "get", id: tasks[0].id }, undefined, undefined, ctx);
 for (const handler of handlers.session_shutdown) await handler({}, ctx);
@@ -780,7 +849,8 @@ def test_a_killed_parent_resumes_replaying_safe_tools_and_interrupting_the_rest(
     assert out["reads"] == 1, "the replay-safe read reruns in the new process"
     assert (cwd / "bash-runs").read_text(encoding="utf-8") == "ran\n", "bash must not rerun"
     assert out["tasks"] == [["completed", False]]
-    assert len(out["messages"]) == 1 and "task_status get" in out["messages"][0]
+    assert len(out["messages"]) == 2
+    assert "Resumed" in out["messages"][0] and "task_status get" in out["messages"][1]
     results = {result["name"]: result for result in json.loads(out["answer"])}
     assert results["read"]["isError"] is False and "readable after restart" in results["read"]["text"]
     assert results["bash"]["isError"] is True and "interrupted" in results["bash"]["text"].lower()

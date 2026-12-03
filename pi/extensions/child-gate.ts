@@ -3,8 +3,8 @@
  *
  * An exec child is a fresh `pi` process, so it runs this plugin's own handlers; an in-process
  * durable child runs none of them. This re-applies them in registration order (handoff, guards,
- * plan phase). The plan-phase gate is armed only when the child's prompt carries the marker,
- * matching a child process whose phase state starts disarmed.
+ * plan phase). The plan-phase gate arms when the child's prompt carries the marker. That is
+ * stricter than an exec child, which is headless and so never arms it.
  */
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";

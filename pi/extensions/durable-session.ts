@@ -4,6 +4,7 @@
  * Sessions without a session file cannot be found again after a restart, so they get memory
  * storage and nothing on disk.
  */
+import type { Context } from "@earendil-works/chord/context";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
 import type { ChildGate } from "./child-gate.ts";
@@ -31,6 +32,23 @@ export interface SessionOptions {
   readonly gate: ChildGate;
   readonly key: string;
   readonly env: NodeJS.ProcessEnv;
+  /** Records read per storage scan. */
+  readonly pageSize: number;
+}
+
+export type DispatchRecord = Awaited<ReturnType<typeof scanDispatches>>[number];
+
+/** Every dispatch this session has stored, following the scan across its pages. */
+export function scanDispatches(harness: Harness, context: Context, pageSize: number) {
+  return harness.commit(async (tx) => {
+    let page = await tx.scanTasks({ kind: DISPATCH_KIND }, pageSize);
+    const records = [...page.items];
+    while (page.next !== undefined) {
+      page = await tx.scanTasks({ kind: DISPATCH_KIND }, pageSize, page.next);
+      records.push(...page.items);
+    }
+    return records;
+  }, context);
 }
 
 export async function openDurableSession(options: SessionOptions, ctx: ExtensionContext): Promise<DurableSession> {
@@ -77,8 +95,7 @@ export async function openDurableSession(options: SessionOptions, ctx: Extension
     const root = await harness.root(background);
 
     // Unfinished tasks run as soon as anything enables scheduling, so their models come first.
-    const live = await harness.commit(async (tx) => (await tx.scanTasks({ kind: DISPATCH_KIND }, 500)).items, background);
-    for (const record of live) {
+    for (const record of await scanDispatches(harness, background, options.pageSize)) {
       if (record.state.status === "terminal") continue;
       const { provider, modelId } = record.input as DispatchInput;
       try {
