@@ -201,7 +201,8 @@ default path, its argv and its tool schema as they were. The polarity is the opp
 
 ### Enabling it
 
-The engine needs exactly `@earendil-works/pi-durable@1.7.0`, resolvable from the installed package:
+The engine needs Node 22.19 or newer and exactly `@earendil-works/pi-durable@1.7.0`, resolvable
+from the installed package. For a package installed under the default agent directory:
 
 ```
 npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0
@@ -209,20 +210,29 @@ npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0
 
 Do not run `npm install` inside the package itself. It is a devDependency there, so `--omit=dev`
 installs nothing, and without that flag npm adds physical copies of packages Pi already provides.
-If the package is absent or another version, `task` fails with an error naming it. It never falls
-back to the default engine silently.
+For a local-path or project install, or a custom `PI_CODING_AGENT_DIR`, install it in any
+directory above the package instead. If the package is absent or another version, `task` fails
+with an error naming it. It never falls back to the default engine silently. Dependabot ignores
+it, so the pin is bumped by hand.
 
 ### What it adds
 
 - Each dispatch is a durable task owning a child conversation. Parallel calls share one owner, and
-  Esc aborts every foreground task.
-- `background: true` returns a task id at once, with no time limit. `task_status` lists, fetches and
-  cancels tasks, and a message is posted when one settles. That message quotes a short preview of
-  the child's output and labels it untrusted.
-- If the parent dies, the next start of the same session resumes unfinished tasks. `read`, `grep`,
-  `find` and `ls` rerun; `bash`, `write` and `edit` do not rerun and report `interrupted`. A resumed
-  foreground task gets a new 15-minute limit. A task that finished just before the crash is not
-  announced, but `task_status` still lists it.
+  Esc during a `task` call aborts every foreground task of the session.
+- `background: true` returns a task id at once. It has no time or turn limit. A headless run
+  refuses it, because the run ends with the prompt. `task_status` lists, fetches and cancels
+  tasks. When one settles, a message names the task and its state, never the child's text: Pi
+  hands such a message to the model with the user's authority.
+- `/swe-workbench-tasks [list | cancel <id> | cancel all]` lets the user see and stop tasks without
+  going through the model.
+- Unfinished tasks resume when the same session next opens its storage, after a crash, a quit or a
+  session switch, and a message lists them. `read`, `grep`, `find` and `ls` rerun; `bash`, `write`
+  and `edit` do not rerun and report `interrupted`. A resumed foreground task gets a new 15-minute
+  limit. A task that finished just before the process ended is not announced, but `task_status`
+  still lists it.
+- Taken together: a background task is an unattended agent with `bash`, `write` and `edit`. Esc
+  does not stop it, quitting only pauses it, and it runs until it finishes or is cancelled.
+  Esc also does not reach a resumed foreground task unless a `task` call is in flight.
 
 ### What it preserves
 
@@ -238,19 +248,26 @@ tools are an allowlist, so `task`, `subagent`, `task_status` and the memory tool
   uses memory storage and cannot resume.
 - **Orphans:** swept at session start, only while the flag is on. A store goes when its session file
   is gone, its pi-durable version differs, it has not been opened for 14 days, or it has had no
-  metadata for a day. A store with a live lock is never touched. Turning the flag off leaves the
+  metadata for a day. A store with a live lock is never touched. The current session's store is
+  kept, but its contents are discarded if another pi-durable version wrote them. Turning the flag off leaves the
   stores in place; delete the `durable/` directory by hand.
 - **One writer:** pi-durable does no cross-process locking, so a lock file does. A live holder is a
-  hard error. A lock is stale only when it names this host and a pid that no longer exists, so a
-  reused pid errs towards refusing.
+  hard error. A lock is reclaimed when it names this host and a pid that no longer exists, or has
+  had no readable holder for a minute. A reused pid or a changed hostname leaves a lock that has to
+  be deleted by hand; the error names its path, and such a store is never swept.
 
 ### What it costs
 
 - **Other extensions' gates do not see the child's tool calls.** Durable tool calls never emit Pi's
-  `tool_call` event. This package re-applies its own three gates (security guards, handoff
-  ownership, plan phase) by wrapping `bash`, `write` and `edit`. A permission or sandbox extension
-  the user installed is not applied. pi-durable has its own `beforeTool` hook, but it is not Pi's
-  event.
+  `tool_call` or `tool_result` events. This package re-applies its security guards and handoff
+  ownership gate by wrapping `bash`, `write` and `edit`. A permission or sandbox extension the user
+  installed is not applied, and neither are this package's skill-autoload hints. pi-durable has its
+  own `beforeTool` hook, but it is not Pi's event.
+- **The plan-phase block is stricter.** It applies when the dispatch prompt carries the plan marker.
+  A `pi -p` child is headless and never arms plan phase.
+- **Different shell and model settings.** The child ignores the user's `shellPath`,
+  `shellCommandPrefix`, retry and compaction settings, and its `bash` gets no `PI_SESSION_ID`,
+  `PI_PROVIDER` or `PI_MODEL`.
 - **No process isolation.** A child that crashes the runtime or exhausts memory takes the parent
   with it.
 - **Less context.** The child gets only the composed agent prompt: no Pi base system prompt, no
@@ -259,19 +276,22 @@ tools are an allowlist, so `task`, `subagent`, `task_status` and the memory tool
   written to disk. The default path persists none of that. A smoke run left about 2.3 MB after
   seven `swe-workbench:reviewer` dispatches.
 - The handoff gate checks the parent's session id, since the child acts on its behalf.
-- Background dispatches, and resumed ones, get no full-preload retry.
+- Background dispatches get no full-preload retry. A resumed foreground one was still told it may
+  ask, so its result can be a bare `SWB_FULL_PRELOAD_RETRY:` line; dispatch it again.
+- Usage of background and resumed tasks is not added to the parent's cost totals.
 - `grep`, `find` and `ls` are the host's own tool factories, with the host's `rg` and `fd` needs.
 
-Model requests go through Pi's model registry, so the engine holds no credential and none reaches
-storage.
+Model requests go through Pi's model registry, so the engine holds no credential and none of its
+own reaches storage. The child's `bash` inherits the environment, so a secret it prints is stored
+with the rest of the transcript.
 
 ### What was exercised
 
 - Automated tests with pi-ai's faux provider, including a `SIGKILL` of the parent followed by a
   resume.
 - A real Pi 1.7.0 host with a scripted model, against a packaged install: foreground, the guard
-  block inside a child, background and its notice, abort during a parallel fan-out, and `kill -9`
-  followed by `--continue`.
+  block inside a child, background and its notice, abort during a parallel fan-out, `kill -9`
+  followed by `--continue`, the `/swe-workbench-tasks` command and the headless refusal.
 - A real provider (`anthropic/claude-haiku-5-5`): foreground, background, and `kill -9` then resume.
   The resumed parent kept working although its original `task` call had no result.
 - Not exercised: Esc in the interactive TUI (abort was sent over RPC mode), a background task
