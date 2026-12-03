@@ -56,9 +56,7 @@ def _run_driver(tmp_path, source, config, *, env=None, timeout=90):
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-# ---------------------------------------------------------------------------
 # Child gates: a durable child's tools must be stopped by what stops an exec child's.
-# ---------------------------------------------------------------------------
 
 _GATE_DRIVER = """
 import { pathToFileURL } from "node:url";
@@ -159,9 +157,7 @@ def test_child_gate_blocks_mutation_outside_plans_dir_only_in_plan_phase(tmp_pat
     assert out["results"][1] is not None
 
 
-# ---------------------------------------------------------------------------
 # Durable store: storage key, single-writer lock, orphan sweep.
-# ---------------------------------------------------------------------------
 
 _STORE_DRIVER = """
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -308,9 +304,7 @@ def test_sweep_removes_only_orphans(store_result):
     assert store_result["sweptMissingRoot"]
 
 
-# ---------------------------------------------------------------------------
 # Tool registry: an exact allowlist, with mutation behind the gate.
-# ---------------------------------------------------------------------------
 
 _TOOLS_DRIVER = """
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
