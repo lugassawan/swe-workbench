@@ -24,8 +24,13 @@ interface AskUserQuestionParams {
   questions: AskUserQuestionItem[];
 }
 
+export const NO_UI_MESSAGE =
+  "ask_user_question requires an interactive UI, but none is available in this mode " +
+  "(print/json). Re-run interactively, or supply the decision directly in the prompt " +
+  "instead of asking.";
+
 // prettier-ignore
-const QUESTIONS_SCHEMA = {
+export const QUESTIONS_SCHEMA = {
   type: "object", properties: {
     questions: {
       type: "array", minItems: 1, maxItems: 4, items: {
@@ -139,11 +144,7 @@ export function registerAskUser(pi: ExtensionAPI): void {
     parameters: QUESTIONS_SCHEMA,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (!ctx.hasUI) {
-        throw new Error(
-          "ask_user_question requires an interactive UI, but none is available in this mode " +
-            "(print/json). Re-run interactively, or supply the decision directly in the prompt " +
-            "instead of asking.",
-        );
+        throw new Error(NO_UI_MESSAGE);
       }
 
       const { questions } = params as unknown as AskUserQuestionParams;

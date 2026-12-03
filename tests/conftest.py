@@ -86,6 +86,7 @@ def _clean_environment(source: Mapping[str, str]) -> dict[str, str]:
         and key != "CLAUDE_CODE_SESSION_ID"
         and key != "PI_SESSION_ID"
         and key != "SWE_WORKBENCH_PI_TOOLS"
+        and key != "SWE_WORKBENCH_PI_DURABLE"
     }
 
 

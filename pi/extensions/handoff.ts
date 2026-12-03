@@ -25,6 +25,7 @@ import type {
   ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { spawnRuntime } from "./guard-runner.ts";
+import type { GateContext } from "./guards.ts";
 
 const STATUS_KEY = "swb-handoff";
 const RUNTIME_RELATIVE_PATH = join("bin", "swe-workbench-handoff");
@@ -165,19 +166,17 @@ function blockReason(data: GuardData | undefined, fallback: string): string {
   return `${worktreeRoot ? `${base} (worktree: ${worktreeRoot})` : base}${receiver}`;
 }
 
-export function registerHandoff(pi: ExtensionAPI, root: string): void {
+/** The ownership verdict for one mutating call; also asked by hosts that emit no tool_call event. */
+export function createHandoffGate(root: string) {
   const runtimePath = join(root, RUNTIME_RELATIVE_PATH);
-
   let warnedMissingRuntime = false;
-  let quotaWarningShown = false;
 
-  pi.on("tool_call", async (event, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
-    const toolName = (event as { toolName?: unknown }).toolName;
+  return async (toolName: unknown, input: unknown, ctx: GateContext): Promise<ToolCallEventResult | undefined> => {
     if (toolName !== "bash" && toolName !== "write" && toolName !== "edit") return undefined;
 
     let abandonControl = false;
     if (toolName === "bash") {
-      const command = (event.input as { command?: unknown } | undefined)?.command;
+      const command = (input as { command?: unknown } | undefined)?.command;
       const control = typeof command === "string" ? controlCommand(command) : undefined;
       abandonControl = control === ABANDON_COMMAND;
       if (control !== undefined && !abandonControl) return undefined;
@@ -189,10 +188,7 @@ export function registerHandoff(pi: ExtensionAPI, root: string): void {
       if (!existsSync(runtimePath)) {
         if (!warnedMissingRuntime && ctx.hasUI) {
           warnedMissingRuntime = true;
-          ctx.ui.notify(
-            "swe-workbench: bin/swe-workbench-handoff is missing — handoff ownership is not enforced this session.",
-            "warning",
-          );
+          ctx.ui.notify("swe-workbench: bin/swe-workbench-handoff is missing — handoff ownership is not enforced this session.", "warning");
         }
         return undefined;
       }
@@ -205,10 +201,7 @@ export function registerHandoff(pi: ExtensionAPI, root: string): void {
       const data = parseGuardDecision(result.stdout);
 
       if (result.code === 0 && data !== undefined && data.decision === "allow") {
-        if (abandonControl) {
-          return { block: true, reason: "handoff abandon requires a released lease" };
-        }
-        return undefined;
+        return abandonControl ? { block: true, reason: "handoff abandon requires a released lease" } : undefined;
       }
       if (data !== undefined && data.decision === "deny") {
         if (abandonControl && typeof data.reason === "string" && data.reason.includes("released")) {
@@ -234,7 +227,14 @@ export function registerHandoff(pi: ExtensionAPI, root: string): void {
     } catch {
       return undefined;
     }
-  });
+  };
+}
+
+export function registerHandoff(pi: ExtensionAPI, root: string): void {
+  const gate = createHandoffGate(root);
+  let quotaWarningShown = false;
+
+  pi.on("tool_call", (event, ctx) => gate((event as { toolName?: unknown }).toolName, (event as { input?: unknown }).input, ctx));
 
   pi.on("after_provider_response", (event, ctx: ExtensionContext) => {
     const status = (event as { status?: unknown }).status;

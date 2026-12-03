@@ -484,6 +484,16 @@ def test_empty_bin_dir_degrades_gracefully(tmp_path_factory):
         "phase.ts",
         "phase-dialog.ts",
         "phase-policy.ts",
+        "child-gate.ts",
+        "dispatch-engine.ts",
+        "durable-engine.ts",
+        "durable-models.ts",
+        "durable-sdk.ts",
+        "durable-session.ts",
+        "durable-store.ts",
+        "durable-task.ts",
+        "durable-tools.ts",
+        "task-status.ts",
     ):
         (synthetic_index.parent / helper).write_text(
             (ROOT / "pi" / "extensions" / helper).read_text(encoding="utf-8"), encoding="utf-8"

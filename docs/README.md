@@ -20,7 +20,7 @@ allowlist. This directory is repo-governance only and never ships.
 - [ci-validation.md](ci-validation.md) — why CI's validate.py gate stays open-world (no `claude plugin validate`, no frontmatter allowlist) and the golden-inventory ratchet pattern that replaces closed-form schemas.
 - [hooks.md](hooks.md) — hooks.json wiring rulings (why no entry may carry an `if` condition).
 - [pi-port.md](pi-port.md) — the Pi Coding Agent port: what has no Pi equivalent and why, and the framing decisions and rejected alternatives behind the whole port.
-- [task-dispatch.md](task-dispatch.md) — the `task` first-party subagent dispatcher: why it isn't a `pi-subagents` fork, its recursion guards, and the model-dispatch policy.
+- [task-dispatch.md](task-dispatch.md) — the `task` first-party subagent dispatcher: why it isn't a `pi-subagents` fork, its recursion guards, the model-dispatch policy, and the opt-in durable engine.
 - [runtime-envelope.md](runtime-envelope.md) — rejected alternatives behind the standard runtime result envelope.
 - [cross-harness.md](cross-harness.md) — cross-harness rulings: handoff ownership (`handoff_guard.py` native mirror), the harness worktree-isolation guard x RTK interaction (`rtk_worktree_guard.sh`), and the per-repo memory stores.
 - [pi-plan-mode.md](pi-plan-mode.md) — plan on Sol, execute on Terra: the Pi adapter's plan/execute phase split — marker-declared entry, the submit_plan approval flip, the user-global plans dir, and what was excluded.

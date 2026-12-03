@@ -57,15 +57,20 @@ export interface RegisterGuardsOptions {
   runGuard?: RunGuard;
 }
 
-export function registerGuards(pi: ExtensionAPI, root: string, options: RegisterGuardsOptions = {}): void {
-  const run = options.runGuard ?? defaultRunGuard;
+/** The slice of ExtensionContext a verdict needs, so hosts without a Pi tool_call event can ask too. */
+export type GateContext = Pick<ExtensionContext, "cwd" | "hasUI" | "signal"> & {
+  readonly ui: Pick<ExtensionContext["ui"], "notify">;
+  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
+};
 
+/** The bash/write/edit verdicts, independent of how the tool call reached us. */
+export function createGuardEvaluator(root: string, run: RunGuard = defaultRunGuard) {
   // Applies a guard's OWN declared posture to a run with no real verdict — spawn
   // failure/timeout, or an exit code outside {0, 2} (this repo's hooks only ever emit those
   // two; 127/126/null mean the guard never actually ran). bash_guard.sh fails closed;
   // secret_guard.py fails open — but never silently, since an unnoticed self-disabled guard is
   // worse than no guard.
-  function handleGuardFailure(spec: GuardSpec, ctx: ExtensionContext, detail: string): ToolCallEventResult | undefined {
+  function handleGuardFailure(spec: GuardSpec, ctx: GateContext, detail: string): ToolCallEventResult | undefined {
     if (spec.failPosture === "closed") {
       return { block: true, reason: `${detail} — blocking (fail-closed)` };
     }
@@ -78,7 +83,7 @@ export function registerGuards(pi: ExtensionAPI, root: string, options: Register
   async function checkGuard(
     spec: GuardSpec,
     payload: Record<string, unknown>,
-    ctx: ExtensionContext,
+    ctx: GateContext,
   ): Promise<ToolCallEventResult | undefined> {
     let result;
     try {
@@ -108,21 +113,33 @@ export function registerGuards(pi: ExtensionAPI, root: string, options: Register
     );
   }
 
-  pi.on("tool_call", async (event, ctx) => {
+  return async function evaluate(
+    toolName: string,
+    input: unknown,
+    ctx: GateContext,
+  ): Promise<ToolCallEventResult | undefined> {
+    const event = { toolName, input };
     if (event.toolName === "bash") {
-      return checkGuard(GUARD_DISPATCH.bash, bashPayload(event as BashToolCallEvent, ctx.cwd), ctx);
+      return checkGuard(GUARD_DISPATCH.bash, bashPayload(event as unknown as BashToolCallEvent, ctx.cwd), ctx);
     }
     if (event.toolName === "write") {
-      return checkGuard(GUARD_DISPATCH.write, writePayload(event as WriteToolCallEvent), ctx);
+      return checkGuard(GUARD_DISPATCH.write, writePayload(event as unknown as WriteToolCallEvent), ctx);
     }
     if (event.toolName === "edit") {
-      for (const payload of editPayloads(event as EditToolCallEvent)) {
+      for (const payload of editPayloads(event as unknown as EditToolCallEvent)) {
         const result = await checkGuard(GUARD_DISPATCH.edit, payload, ctx);
         if (result?.block) return result; // short-circuit at the first blocked edits[] element
       }
     }
     return undefined;
-  });
+  };
+}
+
+export function registerGuards(pi: ExtensionAPI, root: string, options: RegisterGuardsOptions = {}): void {
+  const run = options.runGuard ?? defaultRunGuard;
+  const evaluate = createGuardEvaluator(root, run);
+
+  pi.on("tool_call", (event, ctx) => evaluate(event.toolName, (event as { input?: unknown }).input, ctx));
 
   async function emitHint(
     scriptRelPath: string,
