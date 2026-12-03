@@ -257,7 +257,7 @@ tools are an allowlist, so `task`, `subagent`, `task_status` and the memory tool
   `AGENTS.md` or other context files, no swe-workbench preamble.
 - **Data at rest.** Prompts, transcripts and tool results, including anything the child read, are
   written to disk. The default path persists none of that. A smoke run left about 2.3 MB after
-  seven `reviewer` dispatches.
+  seven `swe-workbench:reviewer` dispatches.
 - The handoff gate checks the parent's session id, since the child acts on its behalf.
 - Background dispatches, and resumed ones, get no full-preload retry.
 - `grep`, `find` and `ls` are the host's own tool factories, with the host's `rg` and `fd` needs.
