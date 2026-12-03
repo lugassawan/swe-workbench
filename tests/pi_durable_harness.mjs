@@ -25,7 +25,13 @@ export async function fixture(config, overrides = {}, behaviour = {}) {
 
   const respond = (context, options, _state, requested) => {
     seenKeys.add(options?.apiKey);
-    requests.push({ model: requested.id, matches: options?.apiKey === keyFor(requested) });
+    const system = context.messages.filter((message) => message.role === "system");
+    requests.push({
+      model: requested.id,
+      matches: options?.apiKey === keyFor(requested),
+      system: system.map((message) => [textOf(message.content), ...Object.values(message.sections ?? {})].join("\n")).join("\n"),
+      tools: system.flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name)),
+    });
     const prompt = textOf(context.messages.find((message) => message.role === "user")?.content);
     const last = context.messages.at(-1);
     if (prompt === "boom" || prompt === "boom:huge") {

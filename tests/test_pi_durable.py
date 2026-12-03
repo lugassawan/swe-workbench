@@ -486,6 +486,22 @@ await engine.close();
 
 
 @requires_node
+def test_the_child_model_sees_the_composed_prompt_and_only_the_selected_tools(tmp_path):
+    out, _, _ = _engine_run(
+        tmp_path,
+        """
+const { engine, input, call, requests } = await fixture(config);
+const toolNames = ["read", "bash", "grep", "task", "subagent", "memory_record", "task_status"];
+await engine.dispatch(input("say:ok", { systemPrompt: "## Preloaded skill: x\\nBODY", toolNames }), call());
+out.request = requests[0];
+await engine.close();
+""",
+    )
+    assert "## Preloaded skill: x\nBODY" in out["request"]["system"]
+    assert sorted(out["request"]["tools"]) == ["bash", "grep", "read"]
+
+
+@requires_node
 def test_gates_stop_a_durable_childs_tool_calls(tmp_path):
     out, _, cwd = _engine_run(
         tmp_path,
