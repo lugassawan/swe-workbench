@@ -230,9 +230,14 @@ const dirs = {
   gone: make("gone", { sessionFile: join(config.agentDir, "deleted.jsonl") }),
   oldVersion: make("old-version", { piDurableVersion: "1.6.0" }),
   stale: make("stale"),
+  // A relative path says nothing from another directory, so only age may remove its store.
+  relative: make("relative", { sessionFile: "sessions/relative.jsonl" }),
+  relativeStale: make("relative-stale", { sessionFile: "sessions/relative.jsonl" }),
 };
-const staleMeta = JSON.parse(readFileSync(join(dirs.stale, "meta.json"), "utf8"));
-writeFileSync(join(dirs.stale, "meta.json"), JSON.stringify({ ...staleMeta, lastOpenedAt: Date.now() - 15 * 86400000 }));
+for (const dir of [dirs.stale, dirs.relativeStale]) {
+  const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
+  writeFileSync(join(dir, "meta.json"), JSON.stringify({ ...meta, lastOpenedAt: Date.now() - 15 * 86400000 }));
+}
 const busy = open("busy", { sessionFile: join(config.agentDir, "deleted.jsonl") });
 dirs.busy = busy.directory;
 dirs.freshNoMeta = join(rootDir, "fresh-no-meta");
@@ -311,6 +316,8 @@ def test_sweep_removes_only_orphans(store_result):
         "gone": False,
         "oldVersion": False,
         "stale": False,
+        "relative": True,
+        "relativeStale": False,
         "busy": True,
         "freshNoMeta": True,
         "oldNoMeta": False,
@@ -543,7 +550,26 @@ await engine.close();
 """,
     )
     assert "Plan phase is active" in out["text"]
+    # The child has no submit_plan tool, so the reason must not send it looking for one.
+    assert "submit_plan" not in out["text"] and "final answer" in out["text"]
     assert not (cwd / "planned.txt").exists()
+
+
+@requires_node
+def test_a_relative_session_file_is_recorded_as_absolute(tmp_path):
+    out, agent_dir, _ = _engine_run(
+        tmp_path,
+        """
+process.chdir(config.cwd);
+config.sessionFile = "relative-session.jsonl";
+const { engine, ctx } = await fixture(config);
+await engine.list(ctx);
+await engine.close();
+out.expected = join(process.cwd(), "relative-session.jsonl");
+""",
+    )
+    meta_path = agent_dir / "swe-workbench" / "durable" / "sess-durable-test" / "meta.json"
+    assert json.loads(meta_path.read_text())["sessionFile"] == out["expected"]
 
 
 @requires_node
@@ -553,8 +579,8 @@ def test_abort_cancels_every_foreground_sibling_but_not_background_work(tmp_path
         """
 const { engine, ctx, input, call } = await fixture(config);
 const started = (name) => existsSync(join(config.cwd, name));
-const background = await engine.submit(input("bash:touch bg; sleep 30"), call());
 const controller = new AbortController();
+const background = await engine.submit(input("bash:touch bg; sleep 30", { signal: controller.signal }), call());
 const siblings = ["a", "b"].map((name) =>
   engine.dispatch(input(`bash:touch ${name}; sleep 30`, { signal: controller.signal }), call())
     .then(() => "answered", (error) => error.message));
@@ -562,6 +588,9 @@ await until(() => started("a") && started("b") && started("bg"));
 controller.abort();
 out.siblings = await Promise.all(siblings);
 out.backgroundAfterEsc = (await engine.get(ctx, background)).status;
+out.late = await engine.submit(input("bash:touch late", { signal: controller.signal }), call())
+  .then(() => "submitted", (error) => error.message);
+out.tasks = (await engine.list(ctx)).length;
 out.cancelled = await engine.cancel(ctx, background);
 out.backgroundAfterCancel = (await engine.wait(ctx, background)).status;
 out.cancelledAgain = await engine.cancel(ctx, background);
@@ -571,6 +600,7 @@ await engine.close();
     )
     assert out["siblings"] == ["task: child was aborted"] * 2
     assert out["backgroundAfterEsc"] == "running"
+    assert out["late"] == "task: child was aborted before it started" and out["tasks"] == 3
     assert out["cancelled"] is True and out["backgroundAfterCancel"] == "aborted"
     assert out["cancelledAgain"] is False
     assert out["unknown"] == [None, False]

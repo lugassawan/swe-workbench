@@ -158,7 +158,7 @@ def test_background_returns_an_id_then_announces_the_result(tmp_path):
     out = _seam(tmp_path, durable="1")
     assert "7" in out["background"]["text"] and "task_status" in out["background"]["text"]
     assert out["background"]["details"]["taskId"] == 7
-    assert out["submitted"][0]["hadSignal"] is False, "Esc must not reach a background dispatch"
+    assert out["submitted"][0]["hadSignal"] is True, "an already aborted call must not be submitted"
     announcement = out["messages"][0]
     assert announcement["customType"] == "swe-workbench:task-status" and announcement["display"] is True
     assert "task_status get 7" in announcement["content"]

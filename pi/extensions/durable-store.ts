@@ -11,7 +11,7 @@ import {
   statSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { agentDirectory } from "./dispatch-profile-store.ts";
 
 const LOCK_FILE = "lock";
@@ -179,7 +179,7 @@ function isOrphan(directory: string, piDurableVersion: string): boolean {
   const meta = readMeta(directory);
   if (!meta) return olderThan(directory, NO_META_TTL_MS);
   return meta.piDurableVersion !== piDurableVersion
-    || !existsSync(meta.sessionFile)
+    || (isAbsolute(meta.sessionFile) && !existsSync(meta.sessionFile))
     || Date.now() - meta.lastOpenedAt > ORPHAN_TTL_MS;
 }
 

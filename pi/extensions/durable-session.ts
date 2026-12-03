@@ -4,6 +4,7 @@
  * Sessions without a session file cannot be found again after a restart, so they get memory
  * storage and nothing on disk.
  */
+import { resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
@@ -58,7 +59,8 @@ export async function openDurableSession(options: SessionOptions, ctx: Extension
   const sessionFile = ctx.sessionManager.getSessionFile();
   let store: DurableStore | undefined;
   if (sessionFile) {
-    store = openStore(durableRoot(env), key, { sessionFile, piDurableVersion: PI_DURABLE_VERSION });
+    // Pi can hand out a relative path, and the sweep that reads it may run from another directory.
+    store = openStore(durableRoot(env), key, { sessionFile: resolve(sessionFile), piDurableVersion: PI_DURABLE_VERSION });
   } else if (ctx.hasUI) {
     ctx.ui.notify("swe-workbench: this session has no session file, so durable tasks cannot resume after a restart.", "warning");
   }

@@ -11,7 +11,12 @@ import { join, resolve } from "node:path";
 import type { RunGuard } from "./guard-runner.ts";
 import { createGuardEvaluator, type GateContext } from "./guards.ts";
 import { createHandoffGate } from "./handoff.ts";
-import { BLOCK_REASON, isMutationBlocked, PLANS_HOME_RELATIVE_DIR } from "./phase-policy.ts";
+import { isMutationBlocked, PLANS_HOME_RELATIVE_DIR } from "./phase-policy.ts";
+
+/** The parent's reason names submit_plan, which a child does not have. */
+const CHILD_BLOCK_REASON =
+  `Plan phase is active — edit/write are blocked outside ~/${PLANS_HOME_RELATIVE_DIR}. ` +
+  "Report your plan in your final answer. Do not mutate other files via bash during plan phase.";
 
 export type ChildGate = (
   toolName: string,
@@ -31,7 +36,7 @@ export function createChildGate(root: string, options: { runGuard?: RunGuard } =
     const target = (input as { path?: unknown } | undefined)?.path;
     if (planPhase && typeof target === "string" && target !== "") {
       const plansDir = join(homedir(), ...PLANS_HOME_RELATIVE_DIR.split("/"));
-      if (isMutationBlocked(toolName, resolve(ctx.cwd, target), plansDir, "plan")) return BLOCK_REASON;
+      if (isMutationBlocked(toolName, resolve(ctx.cwd, target), plansDir, "plan")) return CHILD_BLOCK_REASON;
     }
     return undefined;
   };

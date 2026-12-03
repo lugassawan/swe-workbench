@@ -116,7 +116,7 @@ export function registerSubagent(
         // A headless run ends with the prompt, which would pause or lose the task it just promised.
         if (!ctx.hasUI) throw new Error("task: background needs an interactive or RPC session; call again without background");
         // No full-preload retry: nothing is left waiting to run a second attempt.
-        const id = await durable.submit({ ...input(promptFor(false, true)), signal: undefined }, call);
+        const id = await durable.submit(input(promptFor(false, true)), call);
         announceWhenSettled(pi, durable, ctx, id);
         const warned = dispatch.warning ? [{ type: "text" as const, text: `[swe-workbench] ${dispatch.warning}` }] : [];
         const ephemeral = ctx.sessionManager.getSessionFile() ? "" : " This session has no session file, so the task is lost if Pi exits.";
