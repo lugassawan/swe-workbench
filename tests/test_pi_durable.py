@@ -302,3 +302,157 @@ def test_sweep_removes_only_orphans(store_result):
         "oldNoMeta": False,
     }
     assert store_result["sweptMissingRoot"]
+
+
+# ---------------------------------------------------------------------------
+# Tool registry: an exact allowlist, with mutation behind the gate.
+# ---------------------------------------------------------------------------
+
+_TOOLS_DRIVER = """
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const config = JSON.parse(process.argv[2]);
+const load = (name) => import(pathToFileURL(`${config.extensions}/${name}`).href);
+const { loadDurableSdk } = await load("durable-sdk.ts");
+const { buildDurableTools, selectDurableTools } = await load("durable-tools.ts");
+const sdk = await loadDurableSdk();
+
+const gated = [];
+const tools = buildDurableTools(sdk, async (name, input) => {
+  gated.push({ name, input });
+  return config.block;
+});
+const context = sdk.context.BACKGROUND_CONTEXT;
+const api = {
+  callId: "call-1",
+  conversationId: 1,
+  env: new sdk.env.NodeExecutionEnv({ cwd: config.cwd }),
+  agent: async () => ({ cwd: config.cwd }),
+  models: { getModel: () => undefined },
+  output() {},
+  retainedOutput: () => ({ text: "", truncated: false }),
+  outputWindow: undefined,
+  diagnostic() {},
+  details: async () => {},
+};
+const run = async (name, args) => {
+  try {
+    const result = await tools.find((tool) => tool.name === name).execute(args, api, context);
+    return { ok: true, text: (result.output ?? []).map((block) => block.text ?? "").join("") };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+};
+
+mkdirSync(join(config.cwd, "sub"), { recursive: true });
+writeFileSync(join(config.cwd, "seen.txt"), "alpha\\n");
+const out = {
+  registry: tools.map((tool) => [tool.name, tool.replay ?? "unsafe"]),
+  selected: selectDurableTools(tools, ["read", "ls", "task", "subagent", "memory_record", "nope"]).map((t) => t.name),
+  write: await run("write", { path: "out.txt", content: "x" }),
+  bash: await run("bash", { command: "echo ran > bash.txt" }),
+  edit: await run("edit", { path: "seen.txt", edits: [{ oldText: "alpha", newText: "beta" }] }),
+};
+out.created = { write: existsSync(join(config.cwd, "out.txt")), bash: existsSync(join(config.cwd, "bash.txt")) };
+out.seen = readFileSync(join(config.cwd, "seen.txt"), "utf8");
+out.gatedNames = gated.map((call) => call.name);
+out.ls = await run("ls", {});
+out.ask = await run("ask_user_question", { question: "?" });
+out.gatedAfterReads = gated.length;
+console.log(JSON.stringify(out));
+"""
+
+
+_LOADER_DRIVER = """
+import { pathToFileURL } from "node:url";
+const config = JSON.parse(process.argv[2]);
+const load = (name) => import(pathToFileURL(`${config.extensions}/${name}`).href);
+const { loadDurableSdk, PI_DURABLE_VERSION } = await load("durable-sdk.ts");
+const attempt = async (...args) => {
+  try { await loadDurableSdk(...args); return "loaded"; } catch (error) { return error.message; }
+};
+const sdk = await loadDurableSdk();
+console.log(JSON.stringify({
+  pin: PI_DURABLE_VERSION,
+  absent: await attempt(async (specifier) => { throw new Error(`Cannot find package '${specifier}'`); }, () => undefined),
+  mismatch: await attempt(undefined, () => "1.8.0"),
+  missing: Object.entries(config.exports).flatMap(([part, names]) =>
+    names.filter((name) => sdk[part][name] === undefined).map((name) => `${part}.${name}`)),
+}));
+"""
+
+_ADAPTER_EXPORTS = {
+    "durable": [
+        "Harness", "MemoryStorage", "UsageDoc", "configure", "createRegistry",
+        "defineDoc", "defineExtension", "defineTask",
+    ],
+    "jsonl": ["openNodeJsonlStorage"],
+    "tools": ["createBashTool", "createEditTool", "createReadTool", "createWriteTool"],
+    "env": ["NodeExecutionEnv"],
+    "ai": ["createModels"],
+    "context": ["BACKGROUND_CONTEXT"],
+    "host": ["createFindTool", "createGrepTool", "createLsTool"],
+}
+
+
+@requires_node
+def test_loader_names_the_package_when_it_is_absent_or_wrong_and_exports_hold(tmp_path):
+    out = _run_driver(
+        tmp_path, _LOADER_DRIVER, {"extensions": str(EXTENSIONS_DIR), "exports": _ADAPTER_EXPORTS}
+    )
+    pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    assert out["pin"] == pkg["devDependencies"]["@earendil-works/pi-durable"]
+    for message in (out["absent"], out["mismatch"]):
+        assert f"@earendil-works/pi-durable@{out['pin']}" in message
+    assert "could not be loaded" in out["absent"]
+    assert "1.8.0" in out["mismatch"]
+    assert out["missing"] == []
+
+
+def _tools(tmp_path, block=None):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    config = {"extensions": str(EXTENSIONS_DIR), "cwd": str(cwd)}
+    if block is not None:
+        config["block"] = block
+    return _run_driver(tmp_path, _TOOLS_DRIVER, config)
+
+
+@requires_node
+def test_durable_registry_is_an_exact_allowlist(tmp_path):
+    out = _tools(tmp_path)
+    assert dict(out["registry"]) == {
+        "bash": "unsafe",
+        "write": "unsafe",
+        "edit": "unsafe",
+        "read": "safe",
+        "grep": "safe",
+        "find": "safe",
+        "ls": "safe",
+        "ask_user_question": "safe",
+    }
+    assert len(out["registry"]) == 8
+    assert out["selected"] == ["read", "ls"], "unknown and excluded names must be dropped"
+
+
+@requires_node
+def test_blocked_mutations_never_reach_the_underlying_tool(tmp_path):
+    out = _tools(tmp_path, block="nope: blocked by test")
+    for name in ("write", "bash", "edit"):
+        assert out[name] == {"ok": False, "message": "nope: blocked by test"}
+    assert out["created"] == {"write": False, "bash": False}
+    assert out["seen"] == "alpha\n"
+    assert out["gatedNames"] == ["write", "bash", "edit"]
+
+
+@requires_node
+def test_allowed_mutations_run_and_reads_skip_the_gate(tmp_path):
+    out = _tools(tmp_path)
+    for name in ("write", "bash", "edit"):
+        assert out[name]["ok"], f"{name}: {out[name]}"
+    assert out["created"] == {"write": True, "bash": True}
+    assert out["seen"] == "beta\n"
+    assert out["ls"]["ok"] and "seen.txt" in out["ls"]["text"] and "sub/" in out["ls"]["text"]
+    assert not out["ask"]["ok"] and "requires an interactive UI" in out["ask"]["message"]
+    assert out["gatedAfterReads"] == 3
