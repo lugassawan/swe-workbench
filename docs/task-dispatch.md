@@ -126,8 +126,9 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   session dispatched from the separate Antigravity product context, not a `google` login variant
   (that unrelated, already-removed `google-antigravity` login method is the bullet above). It has
   no provider-data catalog of its own in the pinned `@earendil-works/pi-ai` package: it is backed
-  by the same `google.json` catalog `google` reads, and currently mirrors `google`'s row exactly.
-  The catalog-ratchet goldens (below) record this provenance explicitly as
+  by the same `google.json` catalog `google` reads, and shares `google`'s row — one `GEMINI_TIERS`
+  definition in `pi/extensions/model-policy.ts`, overridable per tier if the two ever need to
+  diverge. The catalog-ratchet goldens (below) record this provenance explicitly as
   `catalogSource: "google"` on the `antigravity` fixture, rather than silently treating it as an
   independent source that happens to agree today.
 
