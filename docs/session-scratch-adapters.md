@@ -20,7 +20,9 @@ platform-specific half changes when a harness changes, while the deletion policy
 An adapter chooses what may be *considered*; the core alone decides whether anything is
 safe enough to *remove*. Every unprovable case — unknown platform, ambiguous environment,
 malformed descriptor, unsafe path — degrades to a zero-count no-op that still exits 0, so a
-drifted harness layout can never abort a cleanup flow whose other steps already ran.
+drifted harness layout can never abort a cleanup flow whose other steps already ran. A
+no-op is not silent, though: the reaper says [why it did nothing](#core-output), and the
+residual sweep warns when a scratchpad may exist but was never checked.
 
 ## The cleanup core
 
@@ -34,13 +36,35 @@ drifted harness layout can never abort a cleanup flow whose other steps already 
    invariants (see [Safety policy](#safety-policy)).
 6. Clears the target's *contents* while preserving the target directory — a later merge
    round in the same session may still write to it.
-7. Emits exactly one `SWEPT_SESSION_FILES=<n>` assignment (a top-level entry count, not a
-   recursive file count) and exits zero.
+7. Emits its [two output lines](#core-output) and exits zero.
 
 `swe-workbench-reap-session-scratch` is invoked by
 `bin/swe-workbench-sweep-residuals`; neither that script nor
 `skills/workflow-cleanup-merged/SKILL.md` detects platforms or calls adapters directly.
 Adding a platform never touches the cleanup workflow.
+
+### Core output
+
+Stdout is always exactly these two lines, on every path:
+
+```text
+SWEPT_SESSION_FILES=<n>
+SESSION_SCRATCH_OUTCOME=resolved|inactive|unsupported|unresolved
+```
+
+`SWEPT_SESSION_FILES` is a top-level entry count, not a recursive file count.
+
+| Outcome | Meaning | Residual sweep |
+|---|---|---|
+| `resolved` | The target passed every guard and its entries were processed | Quiet |
+| `inactive` | No adapter recognises this process | Quiet |
+| `unsupported` | The one active platform has no scratch contract by design | Quiet |
+| `unresolved` | A scratchpad may exist but was not verified; nothing was removed | Warns |
+
+`unresolved` is the default, so a rejection path added later is loud without opting in. The
+sweep also warns when the outcome line is missing or unknown, or the reaper exits non-zero.
+The warning (`session_scratch_unresolved`) makes the sweep's `status` `partial` and
+`residual_none` `false`; it never blocks cleanup.
 
 ## Adapter discovery
 
@@ -58,11 +82,14 @@ not `$CLAUDE_PLUGIN_ROOT`.
 
 | Discovery outcome | Core behavior |
 |---|---|
-| No adapters packaged | Safe no-op |
-| No adapter active | Safe no-op |
+| No adapters packaged | Safe no-op (`inactive`) |
+| No adapter active | Safe no-op (`inactive`) |
 | Exactly one active, valid adapter | Validate its candidate |
-| More than one active adapter | Ambiguous environment — safe no-op |
-| Active adapter emits malformed/unsafe output | Safe no-op |
+| More than one active adapter | Ambiguous environment — safe no-op (`unresolved`) |
+| Active adapter emits malformed/unsafe output | Safe no-op (`unresolved`) |
+
+Every adapter is run before the core decides, so discovery order never changes the outcome.
+An adapter is active when it exits with anything but `3`.
 
 There is no platform precedence. A nested environment that exposes multiple harness session
 markers (a Claude session dispatching a Pi subagent, say) is ambiguous, not a license to
@@ -80,10 +107,12 @@ fail closed, not widen the deletion boundary.
 |---|---|---|
 | `0` | Active adapter; descriptor emitted | Parse and consider the descriptor |
 | `3` | Adapter is inactive (not this platform) | Ignore the adapter |
-| Any other | Active platform, but no provably safe target | Diagnostic + zero-count no-op for the entire sweep |
+| `5` | Active platform with no scratch contract by design | Zero-count no-op, outcome `unsupported` |
+| Any other (conventionally `4`) | Active platform, but no provably safe target | Zero-count no-op, outcome `unresolved` |
 
-Status `3` versus other non-zero is the load-bearing distinction: "not this platform" is
-routine, while "this platform, but cleanup cannot be proven safe" is always surfaced.
+The distinctions are load-bearing: "not this platform" (`3`) and "nothing to sweep here by
+design" (`5`) are routine, while "this platform, but cleanup cannot be proven safe" is
+always surfaced.
 
 ### Descriptor format
 
@@ -150,14 +179,25 @@ of the following. Any failure is a zero-count no-op that leaves the target untou
 
 ### Claude Code
 
-`bin/swe-workbench-session-scratch-adapter-claude` preserves the historical contract:
+`bin/swe-workbench-session-scratch-adapter-claude`:
 
 - Active marker: non-empty `CLAUDE_CODE_SESSION_ID`.
 - Session-ID grammar: 36-character hex-and-hyphen UUID shape.
 - Authorized root: `/tmp/claude-<uid>` (tolerant of the platform's canonical `/tmp`
-  spelling).
-- Candidate shape: `<project>/<session-id>/scratchpad`, matched by glob; exactly one match
-  is required, reported relative to the root.
+  spelling). A harness configured to use a different temp root is not followed; that
+  surfaces as `unresolved`.
+- Two candidate layouts, reported relative to the root. Exactly one must exist across both;
+  a session with both is ambiguous.
+  - Per-project: `<project>/<session-id>/scratchpad`, matched by glob.
+  - Hashed: `s/<12 digits>/scratchpad`, computed and never globbed, because `s/` holds
+    other sessions' scratchpads and the sweep ends in `rm -rf`.
+- The 12 digits are the first 8 bytes of SHA-256 over the lowercased session id, read as a
+  big-endian unsigned integer, mod 10^12, zero-padded.
+- Hashing needs `sha256sum` or `shasum`; without either the adapter resolves nothing.
+
+The hashed derivation is an undocumented harness internal, verified against Claude Code
+2.1.335. If it changes, the computed path will not exist, nothing is deleted, and the sweep
+warns.
 
 ### Pi Coding Agent
 
@@ -168,8 +208,8 @@ nothing:
   characters.
 - Pi (through 0.84.3) documents session metadata (`PI_SESSION_ID`, optional
   `PI_SESSION_FILE`, configurable session storage) and JSONL session files — but no
-  sanctioned session scratch directory. The adapter therefore returns its
-  active-but-unsupported status and cleanup reports `SWEPT_SESSION_FILES=0`.
+  sanctioned session scratch directory. The adapter therefore exits `5` and cleanup reports
+  `SWEPT_SESSION_FILES=0` with `SESSION_SCRATCH_OUTCOME=unsupported`, without a warning.
 - It never infers a target from `PI_SESSION_FILE`, `PI_CODING_AGENT_SESSION_DIR`,
   `--session-dir`, or the JSONL session location, and never borrows Claude's
   `/tmp/claude-<uid>` namespace. Retention is the only safe behavior without a sanctioned
@@ -184,22 +224,23 @@ core and the cleanup workflow stay untouched; that is the point of the boundary.
 
 ## Failure behavior
 
-Diagnostics go to stderr; the machine-readable count goes to stdout; exit is always 0.
+Diagnostics go to stderr; the machine-readable lines go to stdout; exit is always 0. The
+residual sweep discards the diagnostics, so run the reaper directly to read them.
 
-| Condition | Result |
-|---|---|
-| No active platform | Zero-count no-op |
-| Multiple active platforms | Zero-count no-op with ambiguity diagnostic |
-| Invalid native session ID | Zero-count no-op |
-| Platform has no sanctioned scratch contract | Zero-count no-op |
-| Malformed adapter descriptor | Zero-count no-op |
-| Zero or multiple candidates | Zero-count no-op |
-| Unsafe root or target | Zero-count no-op |
-| Target disappears before removal | Zero-count no-op |
-| One entry fails removal | Continue with the rest; count only successes |
+| Condition | Outcome | Result |
+|---|---|---|
+| No active platform | `inactive` | Zero-count no-op |
+| Multiple active platforms | `unresolved` | Zero-count no-op with ambiguity diagnostic |
+| Invalid native session ID | `unresolved` | Zero-count no-op |
+| Platform has no sanctioned scratch contract | `unsupported` | Zero-count no-op |
+| Malformed adapter descriptor | `unresolved` | Zero-count no-op |
+| Zero or multiple candidates | `unresolved` | Zero-count no-op |
+| Unsafe root or target | `unresolved` | Zero-count no-op |
+| Target disappears before removal | `unresolved` | Zero-count no-op |
+| One entry fails removal | `resolved` | Continue with the rest; count only successes |
 
-No adapter failure can abort `swe-workbench:workflow-cleanup-merged` or suppress the
-count assignment.
+No adapter failure can abort `swe-workbench:workflow-cleanup-merged` or suppress either
+output line.
 
 ## Testing
 
@@ -208,7 +249,7 @@ count assignment.
   paths. Covers discovery/ambiguity, protocol and descriptor validation, every safety
   guard (symlinks at each depth, root escape, ownership, `.git`, disappearance), hidden
   entries, top-level counting, directory preservation, idempotence, partial-removal
-  counting, signal interruption, and the exactly-one-assignment/exit-zero contract.
+  counting, signal interruption, outcome values, and the two-line/exit-zero contract.
   Subprocesses are invoked with argument lists and explicit environments — never
   `shell=True`.
 - `tests/test_session_scratch_adapters.py` — adapter contracts. Per platform: active and
@@ -237,8 +278,9 @@ stay untouched:
 1. Create `bin/swe-workbench-session-scratch-adapter-<id>` — executable, Bash, with a
    short native-contract header stating the authorized layout (or, for an unsupported
    platform, that no target is authorized and why).
-2. Implement the protocol: `exit 3` when inactive, `exit 4` (or any non-zero ≠ 3) when
-   active-but-unresolvable, otherwise emit the `SWB_SESSION_SCRATCH_V1` descriptor.
+2. Implement the protocol: `exit 3` when inactive, `exit 5` when the platform has no
+   scratch contract by design, `exit 4` when active-but-unresolvable, otherwise emit the
+   `SWB_SESSION_SCRATCH_V1` descriptor.
 3. Add the platform's native session marker to the `_CLEAN_ENV` denylist in
    `tests/conftest.py` — this is the live-session safety net, not optional hygiene.
 4. Add the command to `tests/test_bin_scripts.py`'s `SCRIPTS` inventory.
@@ -258,8 +300,9 @@ which introducing one should even be reconsidered.
   APIs for an explicit scratch location.
 - **Ambiguity diagnostics** in nested-agent environments mean multiple harness markers
   were ambient; the reaper no-ops there on purpose.
-- **Zero-candidate diagnostics after a harness upgrade** usually mean path drift: check
-  the adapter's native layout against the new harness version.
+- **A `session_scratch_unresolved` warning after a harness upgrade** usually means path
+  drift: check the adapter's native layout against the new harness version. A session that
+  never created a scratchpad warns too.
 - **Adapter roots are security-sensitive constants.** An overly broad root is the one
   mistake the core's downstream guards cannot fully undo; review them first in any
   adapter change.
