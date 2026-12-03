@@ -106,10 +106,11 @@ wrong model.
 
 Resolution covers five logical providers today — `anthropic`, `openai-codex`, `zai`, `google`, and
 `antigravity` — each with an exact model id per tier. `antigravity` has no catalog of its own: it is
-backed by the same pinned `google.json` catalog as `google` and currently mirrors `google`'s row
-exactly (see the catalog-ratchet contract in `docs/task-dispatch.md` for how that provenance is
-pinned). Feeding each tier's default effort (the table above) through `MODEL_POLICY` reproduces
-this matrix:
+backed by the same pinned `google.json` catalog as `google` and shares `google`'s row — one
+`GEMINI_TIERS` definition in `pi/extensions/model-policy.ts`, overridable per tier if the two ever
+need to diverge (see the catalog-ratchet contract in `docs/task-dispatch.md` for how that
+provenance is pinned). Feeding each tier's default effort (the table above) through `MODEL_POLICY`
+reproduces this matrix:
 
 | Tier | anthropic | openai-codex | zai | google / antigravity |
 |---|---|---|---|---|
