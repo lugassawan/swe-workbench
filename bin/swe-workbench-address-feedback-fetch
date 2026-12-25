@@ -128,11 +128,11 @@ def restrict_to_own(threads: list[dict], pr_comments: list[dict], me: str) -> tu
 
     def withheld(item: dict) -> dict:
         kept = {key: item[key] for key in ("id", "path", "line", "triage_key", "parent_comment_id") if key in item}
-        return {**kept, "eligible": False, "skip_reason": "not-own"}
+        return {**kept, "eligible": False, "skip_reason": item.get("skip_reason") or "not-own"}
 
     return (
-        [t if not t["eligible"] or _thread_is_own_finding(t, me) else withheld(t) for t in threads],
-        [c if not c["eligible"] or ("finding_id" in c and _comment_login(c) == me) else withheld(c)
+        [t if _thread_is_own_finding(t, me) else withheld(t) for t in threads],
+        [c if c.get("finding_id") is not None and _comment_login(c) == me else withheld(c)
          for c in pr_comments],
     )
 
@@ -695,7 +695,8 @@ def main(argv: list[str] | None = None) -> int:
                 eligible_threads=sum(1 for t in threads if t["eligible"]),
                 skipped_threads_clarified=sum(1 for t in threads if t.get("skip_reason") == "already-clarified"),
                 eligible_pr_comments=sum(1 for c in pr_comments if c["eligible"]),
-                skipped_pr_comments=sum(1 for c in pr_comments if not c["eligible"]),
+                skipped_pr_comments=sum(
+                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") != "not-own"),
                 resume_available=resume_available,
             )
     except FetchError as exc:

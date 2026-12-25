@@ -90,19 +90,25 @@ def _expand(word: str) -> str:
     return os.path.expanduser(word)
 
 
-def _simple_commands(command: str) -> list[list[str]]:
+def _words(line: str) -> list[str]:
     try:
-        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        words = list(lexer)
+        return list(lexer)
     except ValueError:
-        words = command.split()
-    commands: list[list[str]] = [[]]
-    for word in words:
-        if word and set(word) <= set(";&|()<>"):
-            commands.append([])
-        else:
-            commands[-1].append(word)
+        return line.split()
+
+
+def _simple_commands(command: str) -> list[list[str]]:
+    commands: list[list[str]] = []
+    # Line by line, so a comment only swallows the rest of its own line.
+    for line in command.splitlines():
+        commands.append([])
+        for word in _words(line):
+            if word and set(word) <= set(";&|()<>"):
+                commands.append([])
+            else:
+                commands[-1].append(word)
     return [item for item in commands if item]
 
 

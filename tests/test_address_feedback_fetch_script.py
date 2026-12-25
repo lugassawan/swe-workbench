@@ -1570,14 +1570,18 @@ def test_own_findings_only_withholds_everyone_elses_text():
     comments = [
         {"eligible": True, "finding_id": 1, "triage_key": "a", "user": {"login": "me"}, "body": "mine"},
         {"eligible": True, "finding_id": 1, "triage_key": "b", "user": {"login": "stranger"}, "body": "forged"},
-        {"eligible": True, "triage_key": "c", "user": {"login": "me"}, "body": "unmarked"},
+        {"eligible": True, "finding_id": None, "triage_key": "c", "user": {"login": "me"}, "body": "unmarked"},
+        {"eligible": False, "finding_id": None, "triage_key": "d", "user": {"login": "stranger"}, "body": "old news"},
     ]
+    threads.append({**thread("closed", ["stranger"], body="resolved rant"), "eligible": False,
+                    "skip_reason": "resolved"})
 
     out_threads, out_comments = mod.restrict_to_own(threads, comments, "me")
 
     assert [t["id"] for t in out_threads if t["eligible"]] == ["own"]
     assert [c["triage_key"] for c in out_comments if c["eligible"]] == ["a"]
     withheld = json.dumps([t for t in out_threads if not t["eligible"]] + [c for c in out_comments if not c["eligible"]])
-    for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this"):
+    assert [t["skip_reason"] for t in out_threads if t["id"] in ("closed", "theirs")] == ["not-own", "resolved"]
+    for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this", "old news", "resolved rant"):
         assert text not in withheld
     assert "--own-findings-only" in mod.build_arg_parser().format_help()

@@ -41,3 +41,9 @@ def test_phase_five_and_its_callers_point_at_the_loop():
                  ROOT / "commands" / "implement.md"):
         assert "peer-review-loop" in _read(path) or "peer review loop" in _read(path), path
     assert "peer review loop" in _read(ROOT / "skills" / "workflow-commit-and-pr" / "SKILL.md")
+
+
+def test_unattended_fetch_is_filtered_from_the_first_call():
+    skill = _read(FEEDBACK / "SKILL.md")
+    assert "before Phase 1" in skill
+    assert skill.index("--own-findings-only") < skill.index("swe-workbench-address-feedback-fetch --pr")

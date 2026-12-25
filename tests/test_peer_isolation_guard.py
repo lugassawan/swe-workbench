@@ -65,6 +65,8 @@ DENIED = [
     ("Bash", {"command": "find ~ -name x.md"}),
     ("Bash", {"command": "env swe-workbench-memory list"}),
     ("Bash", {"command": "timeout 5 python3 bin/swe-workbench-handoff list"}),
+    ("Bash", {"command": "# check notes\nswe-workbench-memory list"}),
+    ("Bash", {"command": "git diff # look\ncat ~/.claude/history.jsonl"}),
 ]
 
 ALLOWED = [

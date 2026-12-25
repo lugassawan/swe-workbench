@@ -8,7 +8,8 @@ Set only by the peer review loop. Everything in `SKILL.md` applies except what i
 - In Phase 1, pass `--own-findings-only` to `swe-workbench-address-feedback-fetch`. It keeps only
   threads and PR items you wrote that carry the review marker and that nobody else replied to, and
   withholds everyone else's text. Entries with `skip_reason` `not-own` always wait for a human: do
-  not read them elsewhere, reply to them or resolve them, and list them at the end.
+  not read them elsewhere, reply to them or resolve them. List them at the end, and also before the
+  early "nothing to triage" exit, so feedback from others is never reported as none.
 - In Phase 2, if `acquire` reports `dirty` or `diverged`, stop before editing and report it.
 - Handle Medium and above. Leave Low findings open and list them.
 

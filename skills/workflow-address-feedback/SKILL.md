@@ -28,7 +28,7 @@ This skill orchestrates:
 
 ## Phase flow
 
-`TRIAGE_MODE=human|auto` is an input, `human` by default. `auto` is set only by the peer review loop, never by a command flag: before Phase 3, read `reference/auto-triage.md` and follow it.
+`TRIAGE_MODE=human|auto` is an input, `human` by default. `auto` is set only by the peer review loop, never by a command flag: before Phase 1, read `reference/auto-triage.md` and follow it.
 
 ### Phase 1 — Pre-flight + fetch
 ```bash
@@ -36,7 +36,8 @@ command -v swe-workbench-address-feedback-fetch >/dev/null 2>&1 || {
   echo "swe-workbench runtime commands not on PATH — reinstall or update the swe-workbench plugin." >&2
   exit 1
 }
-RESULT=$(swe-workbench-address-feedback-fetch --pr "$PR" \
+OWN_ONLY=$([ "${TRIAGE_MODE:-human}" = auto ] && printf -- '--own-findings-only')
+RESULT=$(swe-workbench-address-feedback-fetch --pr "$PR" $OWN_ONLY \
   | swe-workbench-result-check swb.address-feedback-fetch/1) || exit 1
 STATE=$(printf '%s' "$RESULT" | jq -r '.data.state')
 JSON=$(printf '%s' "$RESULT" | jq -r '.data.pr_json_path')
