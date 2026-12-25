@@ -19,7 +19,9 @@ Four values are derived from `$MODE` once, up front, and interpolated into every
 | `MODE_TAG` | `pr-review` | `pr-followup` |
 | `STATE_SUFFIX` | *(empty)* | `-followup` |
 | `CALLER_TAG` | `general` | `followup` |
-| `BYLINE` | `_Reviewed by \`reviewer\`_` | `_Re-reviewed by \`reviewer\`_` |
+| `BYLINE` | `_Reviewed by \`$REVIEWER_AGENT\`_` | `_Re-reviewed by \`$REVIEWER_AGENT\`_` |
+
+`REVIEWER_AGENT` is an input: `reviewer` (default) or `peer-reviewer`, nothing else. <!-- validate: prose-ref -->
 
 The resolution itself happens at the top of Step 1 (the `case "$MODE"` block), which also echoes `Mode: $MODE` so mode selection is visible in the transcript — mirroring what `commands/review.md` already prints (`Mode: <normalized-mode> (explicit)` / `Inferred mode: <mode> — reason: ...`) for its own `--mode` selection.
 
@@ -64,9 +66,10 @@ if [ "$MODE" = auto ]; then
      then "followup" else "first-pass" end')
   echo "Auto-detected mode: $MODE"
 fi
+case "${REVIEWER_AGENT:=reviewer}" in reviewer|peer-reviewer) ;; *) echo "Unknown REVIEWER_AGENT: $REVIEWER_AGENT" >&2; exit 1 ;; esac
 case "$MODE" in
-  first-pass) MODE_TAG=pr-review;    STATE_SUFFIX="";          CALLER_TAG=general;  BYLINE='_Reviewed by `reviewer`_' ;;
-  followup)   MODE_TAG=pr-followup;  STATE_SUFFIX="-followup"; CALLER_TAG=followup; BYLINE='_Re-reviewed by `reviewer`_' ;;
+  first-pass) MODE_TAG=pr-review;    STATE_SUFFIX="";          CALLER_TAG=general;  BYLINE="_Reviewed by \`$REVIEWER_AGENT\`_" ;;
+  followup)   MODE_TAG=pr-followup;  STATE_SUFFIX="-followup"; CALLER_TAG=followup; BYLINE="_Re-reviewed by \`$REVIEWER_AGENT\`_" ;;
   *) echo "Unknown MODE: $MODE (expected auto, first-pass, or followup)" >&2; exit 1 ;;
 esac
 echo "Mode: $MODE"
@@ -114,9 +117,11 @@ Sets `$WT` (absolute worktree path), `$TASK`/`$BRANCH` (the rimba task / worktre
 
 ### Step 3 — Ticket-context chain
 
-Read `title` and `body` from the saved JSON. Match `[A-Z]+-\d+`, atlassian/Confluence URLs, or `#\d+`/PR refs in either field plus the last 5 commit messages (`git -C "$WT" log --oneline -5`). If matched, invoke `swe-workbench:ticket-context` and capture its summary as a prelude to the reviewer prompt.
+Skip this step for `peer-reviewer`: it gets only the PR number, title, body and diff. Otherwise read `title` and `body` from the saved JSON. Match `[A-Z]+-\d+`, atlassian/Confluence URLs, or `#\d+`/PR refs in either field plus the last 5 commit messages (`git -C "$WT" log --oneline -5`). If matched, invoke `swe-workbench:ticket-context` and capture its summary as a prelude to the reviewer prompt. <!-- validate: prose-ref -->
 
 ### Step 4 — Invoke `swe-workbench:reviewer`
+
+Dispatch `swe-workbench:$REVIEWER_AGENT`. For `peer-reviewer`, add the PR number, title and body to the list below and nothing about how or why the change was built. <!-- validate: prose-ref -->
 
 Pass the agent:
 - Working-directory hint: absolute path of the worktree (`$WT`).
@@ -199,7 +204,7 @@ Also scan for `^\*\*Blocking Scope:\s+(NONE|OUT-OF-DIFF-ONLY|IN-DIFF)\*\*$`; par
 
 5. If the `resolve` call above did not fail (or was skipped because there were zero ADDRESSED records), print a summary: how many threads were resolved (`.data.resolved`); for every record that is NOT ADDRESSED (including every `anchor_status: missing` one), its `path`/`line` and the reason it's still open (either the NOT-ADDRESSED judgment from point 3, or the `missing` record's `reason` field); and — whenever point 2 found `.data.skipped_other_author > 0` — an explicit line: "N thread(s) authored by another reviewer remain open and will block APPROVE — swe-workbench-pr-review-threads cannot auto-verify or resolve another reviewer's thread; resolve it manually on GitHub, or use the override below."
 
-6. Call `AskUserQuestion` when any thread remains open after resolution — the NOT-ADDRESSED set from point 3, plus any `resolve` failures reported via `.data.failed_thread_ids` (point 4), plus any other-author thread(s) reported in point 5, is non-empty:
+6. On your own PR (`$AUTHOR_LOGIN` equals `$CURRENT_USER`) skip this question: GitHub forbids self-approval and the posting core submits COMMENT. Otherwise call `AskUserQuestion` when any thread remains open after resolution — the NOT-ADDRESSED set from point 3, plus any `resolve` failures reported via `.data.failed_thread_ids` (point 4), plus any other-author thread(s) reported in point 5, is non-empty:
 
    ```json
    {
@@ -225,7 +230,7 @@ Parse Step 4's `swe-workbench:reviewer` output into `FINDINGS[]` rows (`severity
 
 - `PR`, `OWNER`, `REPO`, `HEAD_SHA`, `BASE`, `CURRENT_USER`, `AUTHOR_LOGIN`, `SCOPE_SLUG` — from Step 1 (`SCOPE_SLUG` names the core's retry file).
 - `DECISION`, `BLOCKING_SCOPE` — parsed in Step 5 (`$DECISION` may since have been forced to `COMMENT` by Step 5.5's `AskUserQuestion` — pass whatever it currently holds).
-- `BYLINE` — `$BYLINE` from the mode table above (`` _Reviewed by `swe-workbench:reviewer`_ `` for first-pass, `` _Re-reviewed by `swe-workbench:reviewer`_ `` for followup; identity-only — the core appends the swe-workbench remark itself, conditionally on public repos; see `skills/workflow-pr-review-post/SKILL.md` § Post).
+- `BYLINE` — `$BYLINE` from the mode table above (identity-only — the core appends the swe-workbench remark itself, conditionally on public repos; see `skills/workflow-pr-review-post/SKILL.md` § Post).
 - `CALLER_TAG` — `$CALLER_TAG` from the mode table above (`general` / `followup`; scopes the core's own threads-cache filename so it never collides with a concurrent run of the other mode or a specialist run on the same PR).
 - `RUN_DIR` — this skill's own Step 1 allocation, for the core's optional mid-workflow debug persist (see `skills/workflow-pr-review-post/SKILL.md` § Post).
 - `APPROVE_OVER_OPEN_THREADS` — whatever Step 5.5 produced (possibly empty: unset when `$DECISION` was never `APPROVE`, when Step 5.5 short-circuited on `nothing_to_verify`, when every thread resolved, or when the `AskUserQuestion` prompt was answered "Submit COMMENT").
@@ -259,15 +264,6 @@ eval "$(swe-workbench-pr-review-worktree release --mode "$MODE" --pr "$PR" --int
 ```
 
 Delete the workflow-state checkpoint for this run (see `shared/docs/workflow-state.md`) now that the flow has reached its terminal step — `rm -f "$CHECKPOINT"`, never another run's file in the same directory.
-
-## Footer parsing contract
-
-- Regex: `^\*\*Review Decision:\s+(APPROVE|COMMENT)\*\*$`
-- Source: scan ALL non-blank lines of agent output.
-- Abort cases (do NOT submit, preserve worktree):
-  - Zero matches.
-  - More than one matching line.
-  - `REQUEST_CHANGES` appears anywhere in the agent output.
 
 Dedup algorithm, diff-scoping flip contract, and posting failure modes now live entirely in `skills/workflow-pr-review-post/SKILL.md` — this skill hands off decision + findings and does not duplicate that mechanism.
 
