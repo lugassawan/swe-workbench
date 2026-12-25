@@ -28,7 +28,7 @@ Set these to change plugin behavior.
 | Variable | Default | Values | Effect | Details |
 |---|---|---|---|---|
 | `SWE_WORKBENCH_RTK_WORKTREE_GUARD` | `1` | `0` turns off; anything else leaves it on | The hook that keeps RTK command rewriting from clashing with Claude Code's worktree isolation guard. | [cross-harness](cross-harness.md) |
-| `SWE_WORKBENCH_CONTEXT_MODE_READONLY` | off | exactly `1`; macOS and Linux only | Claude Code only. In plan mode, auto-approves shell requests to context-mode's `ctx_execute` that stay within a few bounded read-only commands. | [Opt-in approval](hooks.md#opt-in-context-mode-approval) |
+| `SWE_WORKBENCH_CONTEXT_MODE_READONLY` | off | exactly `1`; macOS and Linux only | Claude Code only. In every permission mode, auto-approves context-mode's `ctx_search` and `ctx_stats`, and `ctx_execute` shell requests made of listed read-only commands that name no credential file. | [Opt-in approval](hooks.md#opt-in-context-mode-approval) |
 | `SWE_WORKBENCH_GUARD_GIT_BUDGET` | `3` | seconds, whole or decimal | Lowers the time the Bash guard has to scan and judge a git command before blocking it. Values under 1 become 1, 3 or more become 3, and non-numbers are ignored. | — |
 | `SKILL_SWEEP_EVERY` | `50` | whole number; `0` turns off | The skill-usage hook deletes day-old buffer files on about 1 in N calls. `1` sweeps on every call; mainly a test seam. | [skill-usage telemetry](skill-usage-telemetry.md) |
 

@@ -30,11 +30,13 @@ def test_context_mode_permission_registration():
     matching = [entry for entry in entries if any("context_mode_permission.py" in hook.get("command", "") for hook in entry.get("hooks", []))]
     assert len(matching) == 1
     entry = matching[0]
-    tool = "mcp__plugin_context-mode_context-mode__ctx_execute"
-    assert entry["matcher"] == f"^{tool}$"
-    assert re.fullmatch(entry["matcher"], tool)
-    assert not re.search(entry["matcher"], "prefix" + tool)
-    assert not re.search(entry["matcher"], tool + "suffix")
+    prefix = "mcp__plugin_context-mode_context-mode__"
+    for name in ("ctx_execute", "ctx_search", "ctx_stats"):
+        assert re.fullmatch(entry["matcher"], prefix + name)
+        assert not re.search(entry["matcher"], "prefix" + prefix + name)
+        assert not re.search(entry["matcher"], prefix + name + "suffix")
+    for name in ("ctx_doctor", "ctx_purge", "ctx_index", "ctx_batch"):
+        assert not re.search(entry["matcher"], prefix + name)
     assert entry["hooks"] == [{"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}"/hooks/context_mode_permission.py', "timeout": 10}]
 
 

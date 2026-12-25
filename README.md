@@ -45,7 +45,7 @@ The GitHub-facing commands shell out to the [GitHub CLI](https://cli.github.com/
 
 Full reference tables → [docs/catalog.md](docs/catalog.md). Extending guide and philosophy → [docs/extending.md](docs/extending.md). Runtime dependencies → [docs/dependencies.md](docs/dependencies.md). Environment variables → [docs/environment-variables.md](docs/environment-variables.md).
 
-An optional Claude Code plan-mode hook can reduce context-mode prompts for a
+An optional Claude Code hook can reduce context-mode prompts, in every permission mode, for a
 restricted command set; it is off by default. Read the [security boundary and
 opt-in instructions](docs/hooks.md#opt-in-context-mode-approval) before enabling it.
 
