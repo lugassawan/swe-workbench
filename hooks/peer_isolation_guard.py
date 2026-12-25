@@ -89,85 +89,53 @@ def _expand(word: str) -> str:
     return os.path.expanduser(word)
 
 
-SHELLS = {"bash", "sh", "zsh"}
-
-
-def _simple_commands(command: str) -> list[list[str]]:
-    """Words of each simple command, read in one pass the way a shell splits them."""
+def _quoted_split(command: str) -> list[list[str]]:
+    """Simple commands as a shell would see them, with quoting respected."""
     commands: list[list[str]] = [[]]
     word: list[str] | None = None
-    heredocs: list[str] = []
-    delimiter_next = False
     quote = ""
-    i, end = 0, len(command)
-
-    def close_word() -> None:
-        nonlocal word, delimiter_next
-        if word is not None:
-            text = "".join(word)
-            if delimiter_next:
-                delimiter_next = False
-                # A shell runs its heredoc, so those lines stay commands.
-                if not (commands[-1] and os.path.basename(commands[-1][0]) in SHELLS):
-                    heredocs.append(text)
-            else:
-                commands[-1].append(text)
-            word = None
-
-    while i < end:
+    i = 0
+    while i < len(command):
         char = command[i]
-        if char == "\\" and quote != "'" and i + 1 < end:
-            follower = command[i + 1]
-            if follower != "\n":
-                word = word if word is not None else []
-                word.append(follower if not quote or follower in '"\\$`' else char + follower)
+        if char == "\\" and quote != "'" and i + 1 < len(command):
+            word = word if word is not None else []
+            word.append(command[i + 1])
             i += 2
             continue
-        if quote:
-            if char == quote:
-                quote = ""
-            else:
-                word.append(char)
+        if quote and char != quote:
+            word.append(char)
+        elif quote:
+            quote = ""
         elif char in "\"'":
             quote = char
             word = word if word is not None else []
         elif char == "#" and word is None:
             newline = command.find("\n", i)
-            i = end if newline < 0 else newline
+            i = len(command) if newline < 0 else newline
             continue
-        elif char in " \t":
-            close_word()
-        elif command.startswith("<<", i) and not command.startswith("<<<", i):
-            close_word()
-            delimiter_next = True
-            i += 3 if command.startswith("<<-", i) else 2
-            continue
-        elif char in "<>":
-            # A redirect target stays an operand of the command it feeds.
-            close_word()
-        elif char in ";&|()`\n":
-            close_word()
-            commands.append([])
-            while char == "\n" and heredocs:
-                delimiter = heredocs.pop(0)
-                while i + 1 < end:
-                    newline = command.find("\n", i + 1)
-                    newline = end if newline < 0 else newline
-                    line, i = command[i + 1 : newline], newline
-                    if line.strip() == delimiter:
-                        break
+        elif char in " \t<>;&|()`\n":
+            if word is not None:
+                commands[-1].append("".join(word))
+                word = None
+            if char in ";&|()`\n":
+                commands.append([])
         else:
             word = word if word is not None else []
             word.append(char)
         i += 1
-    close_word()
+    if word is not None:
+        commands[-1].append("".join(word))
     return [item for item in commands if item]
 
 
-def _denied_command(command: str, cwd: str, session: str) -> bool:
-    # A substitution inside double quotes still runs.
-    substituted = [w for inner in re.findall(r"\$\(([^()]*)\)", command) for w in _simple_commands(inner)]
-    for words in _simple_commands(command) + substituted:
+def _blunt_split(command: str) -> list[list[str]]:
+    """Every separator counts, quoted or not: catches what hides in heredocs and substitutions."""
+    bare = re.sub(r"\$?[\"']|[<>]", lambda m: " " if m.group() in "<>" else "", command)
+    return [words for words in (part.split() for part in re.split(r"[;&|()`\n]", bare)) if words]
+
+
+def _denied_words(commands: list[list[str]], cwd: str, session: str) -> bool:
+    for words in commands:
         start = 0
         while start < len(words) - 1 and (
             os.path.basename(words[start]) in WRAPPERS
@@ -195,6 +163,16 @@ def _denied_command(command: str, cwd: str, session: str) -> bool:
             if _denied_path(os.path.normpath(os.path.join(cwd, _expand(word))), session, search=recursive):
                 return True
     return False
+
+
+def _denied_command(command: str, cwd: str, session: str) -> bool:
+    command = command.replace("\\\n", "")
+    # A redirect reads or writes its target whichever program it is attached to.
+    targets = re.findall(r"[<>]+[ \t]*[\"']?([^\s\"';|&()<>`]+)", command)
+    if any(_denied_path(os.path.normpath(os.path.join(cwd, _expand(t))), session) for t in targets):
+        return True
+    # Either reading may be the true one, so a hit in either denies.
+    return _denied_words(_quoted_split(command), cwd, session) or _denied_words(_blunt_split(command), cwd, session)
 
 
 def denied(tool: str, params: dict, cwd: str, session: str = "") -> bool:
