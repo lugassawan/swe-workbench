@@ -74,7 +74,7 @@ const IDENTITY: Readonly<Record<Effort, ThinkingLevel>> = {
 
 /** Z.AI's `glm-5.3` serves both the opus and sonnet tier, so thinking level is the only axis
  *  left to keep opus's dispatch strictly deeper than sonnet's for the same nominal effort. The
- *  pinned catalog's `glm-5.3` (and `glm-5.3-highspeed`) only declare THREE real thinking rungs —
+ *  pinned catalog's `glm-5.3` (and `glm-5.3-flash`) only declare THREE real thinking rungs —
  *  `low`/`high`/`max`, no `medium`/`xhigh` (see tests/test_pi_contract.py's pinned-catalog test)
  *  — so this table, unlike IDENTITY/GOOGLE_NEAREST_REAL_RUNG below, is deliberately biased
  *  rather than a plain per-effort clamp: every emitted value is one of those three real rungs,
@@ -103,7 +103,7 @@ const ZAI_SONNET_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
   max: "high",
 };
 
-/** Z.AI's haiku tier is a distinct model (`glm-5.3-highspeed`) with the same three real rungs as
+/** Z.AI's haiku tier is a distinct model (`glm-5.3-flash`) with the same three real rungs as
  *  glm-5.3 — free of the opus/sonnet depth-separation constraint, so it uses the full real
  *  ladder (nearest-real-rung passthrough), reproducing the ticket-pinned default `high -> high`
  *  translation (haiku's default effort is "high") while covering all five portable efforts. */
@@ -158,7 +158,7 @@ export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<Mo
   zai: {
     opus: { model: "glm-5.3", thinking: ZAI_OPUS_THINKING },
     sonnet: { model: "glm-5.3", thinking: ZAI_SONNET_THINKING },
-    haiku: { model: "glm-5.3-highspeed", thinking: ZAI_HAIKU_THINKING },
+    haiku: { model: "glm-5.3-flash", thinking: ZAI_HAIKU_THINKING },
   },
   google: GEMINI_TIERS,
   antigravity: GEMINI_TIERS,

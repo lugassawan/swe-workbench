@@ -3570,7 +3570,6 @@ _ZAI_CANDIDATES = [
     {"provider": "zai", "id": "glm-5.2-highspeed"},
     {"provider": "zai", "id": "glm-5.3"},
     {"provider": "zai", "id": "glm-5.3-flash"},
-    {"provider": "zai", "id": "glm-5.3-highspeed"},
 ]
 _GOOGLE_CANDIDATES = [
     {"provider": "google", "id": "gemini-3.1-pro-preview"},
@@ -3608,7 +3607,7 @@ _EXPECTED_DEFAULT_CELL = {
     "zai": {
         "opus": ("glm-5.3", "max"),
         "sonnet": ("glm-5.3", "high"),
-        "haiku": ("glm-5.3-highspeed", "high"),
+        "haiku": ("glm-5.3-flash", "high"),
     },
     "google": {
         "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),

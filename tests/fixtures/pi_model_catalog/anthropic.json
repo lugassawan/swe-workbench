@@ -308,48 +308,26 @@
         "max"
       ]
     },
-    "claude-sonnet-4-5": {
-      "contextWindow": 200000,
+    "claude-opus-5-6": {
+      "contextWindow": 1000000,
       "cost": {
-        "cacheRead": 0.3,
-        "cacheWrite": 3.75,
-        "input": 3,
-        "output": 15
+        "cacheRead": 0.2,
+        "cacheWrite": 5,
+        "input": 4,
+        "output": 20
       },
       "input": [
         "text",
         "image"
       ],
-      "maxTokens": 64000,
+      "maxTokens": 128000,
       "reasoning": true,
       "thinkingLevels": [
-        "off",
-        "minimal",
         "low",
         "medium",
-        "high"
-      ]
-    },
-    "claude-sonnet-4-5-20250929": {
-      "contextWindow": 200000,
-      "cost": {
-        "cacheRead": 0.3,
-        "cacheWrite": 3.75,
-        "input": 3,
-        "output": 15
-      },
-      "input": [
-        "text",
-        "image"
-      ],
-      "maxTokens": 64000,
-      "reasoning": true,
-      "thinkingLevels": [
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high"
+        "high",
+        "xhigh",
+        "max"
       ]
     },
     "claude-sonnet-4-6": {
@@ -400,6 +378,28 @@
       ]
     },
     "claude-sonnet-5-5": {
+      "contextWindow": 1000000,
+      "cost": {
+        "cacheRead": 0.1,
+        "cacheWrite": 2.5,
+        "input": 2,
+        "output": 10
+      },
+      "input": [
+        "text",
+        "image"
+      ],
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "claude-sonnet-5-6": {
       "contextWindow": 1000000,
       "cost": {
         "cacheRead": 0.1,

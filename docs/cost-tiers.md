@@ -116,7 +116,7 @@ reproduces this matrix:
 |---|---|---|---|---|
 | opus | `claude-opus-5-5:high` | `gpt-6-astra:high` | `glm-5.3:max` | `gemini-4-argon:high` (or `gemini-3.1-pro-preview:high`) |
 | sonnet | `claude-sonnet-5-5:xhigh` | `gpt-6.1-terra:xhigh` | `glm-5.3:high` | `gemini-3.8-flash:high` (or `gemini-3.7-flash:high`) |
-| haiku | `claude-haiku-5-5:high` | `gpt-6-luna:high` | `glm-5.3-highspeed:high` | `gemini-3.5-flash-lite:high` |
+| haiku | `claude-haiku-5-5:high` | `gpt-6-luna:high` | `glm-5.3-flash:high` | `gemini-3.5-flash-lite:high` |
 
 Each advance is reviewed per tier, not applied uniformly — a tier with no real successor in the
 pinned catalog stays on its current model rather than being force-advanced:
@@ -146,7 +146,7 @@ is biased toward the deeper real rungs, `sonnet`'s toward the shallower ones (be
 and `antigravity`, every cell emits the nearest *real* rung to the portable effort — see the Google
 note below.
 
-**Z.AI real-rung bias.** The pinned catalog's `glm-5.3` (and `glm-5.3-highspeed`) declare only
+**Z.AI real-rung bias.** The pinned catalog's `glm-5.3` (and `glm-5.3-flash`) declare only
 three real thinking rungs — `low`/`high`/`max`, no `medium`/`xhigh` — verified directly against
 the bundled SDK's own `getSupportedThinkingLevels`/`clampThinkingLevel` in
 `tests/test_pi_contract.py`, not reimplemented. `opus`'s table is biased toward the deeper real
@@ -155,14 +155,14 @@ deliberate `max → high` cap (never `max`) rather than a plain per-effort clamp
 profile (`pi/extensions/dispatch-profile.ts`) forces every declared effort to portable `max`, and
 since opus and sonnet share the same underlying model, letting sonnet's `max` reach real `max` too
 would collapse the one axis that keeps the two tiers distinguishable under Full. `haiku` is a
-distinct model (`glm-5.3-highspeed`) free of that constraint, so it emits the nearest real rung
+distinct model (`glm-5.3-flash`) free of that constraint, so it emits the nearest real rung
 like `google`/`antigravity` below — pinned table ≡ clamp, no bias.
 
 **Google note.** The `google` and `antigravity` rows are each a distinct model per tier → no depth
 bias: each cell emits the nearest *real* rung, exactly the SDK clamp's own resolution — zero
 nominal-vs-effective divergence, pinned table ≡ clamp per cell. Provider provenance
 (`antigravity` backed by `google.json`, no independent catalog of its own), `google-vertex` scope,
-the id-selection rule, and the load-bearing `>=1.7.0 <2` peer floor are recorded once in
+the id-selection rule, and the load-bearing `>=1.11.0 <2` peer floor are recorded once in
 `docs/task-dispatch.md`'s google ruling.
 
 **Fallback.** For any provider outside the five above, an unrecognized/missing `model:` tier, an
