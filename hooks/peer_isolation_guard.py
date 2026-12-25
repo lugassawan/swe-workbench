@@ -91,20 +91,33 @@ def _expand(word: str) -> str:
 
 
 def _words(line: str) -> list[str]:
-    try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return line.split()
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _logical_lines(command: str) -> list[list[str]]:
+    """Words per line, joining lines that a quote or backslash holds open."""
+    lines: list[list[str]] = []
+    pending: list[str] = []
+    for line in command.splitlines():
+        pending.append(line)
+        try:
+            lines.append(_words("\n".join(pending)))
+        except ValueError:
+            continue
+        pending = []
+    # Never closed, so split on anything that could separate commands.
+    lines.extend(re.sub(r"[\"']", "", part).split() for part in re.split(r"[;&|()<>\n]", "\n".join(pending)))
+    return lines
 
 
 def _simple_commands(command: str) -> list[list[str]]:
     commands: list[list[str]] = []
     # Line by line, so a comment only swallows the rest of its own line.
-    for line in command.splitlines():
+    for words in _logical_lines(command):
         commands.append([])
-        for word in _words(line):
+        for word in words:
             if word and set(word) <= set(";&|()<>"):
                 commands.append([])
             else:

@@ -67,6 +67,9 @@ DENIED = [
     ("Bash", {"command": "timeout 5 python3 bin/swe-workbench-handoff list"}),
     ("Bash", {"command": "# check notes\nswe-workbench-memory list"}),
     ("Bash", {"command": "git diff # look\ncat ~/.claude/history.jsonl"}),
+    ("Bash", {"command": "echo \"a\nb\"; swe-workbench-memory list"}),
+    ("Bash", {"command": "echo \"a\nb\" && cat '{home}/.claude/history.jsonl'"}),
+    ("Bash", {"command": "echo 'never closed; swe-workbench-memory list"}),
 ]
 
 ALLOWED = [
