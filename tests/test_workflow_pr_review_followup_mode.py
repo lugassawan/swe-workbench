@@ -71,11 +71,10 @@ def test_followup_mode_references_dedup_contract():
 
 
 def test_followup_mode_delegates_to_reviewer_agent():
-    """SKILL.md must delegate to the swe-workbench:reviewer agent."""
+    """SKILL.md must delegate to the selected reviewer, `reviewer` unless told otherwise."""
     text = SKILL_MD.read_text()
-    assert "`swe-workbench:reviewer`" in text or "swe-workbench:reviewer" in text, (
-        "SKILL.md must delegate to the swe-workbench:reviewer agent"
-    )
+    assert "Dispatch `swe-workbench:$REVIEWER_AGENT`" in text
+    assert "`reviewer` (default)" in text
 
 
 def test_followup_mode_documents_stale_commit_retry():
