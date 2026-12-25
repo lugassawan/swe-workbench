@@ -327,6 +327,38 @@
         "xhigh",
         "max"
       ]
+    },
+    "gpt-6.3-astra": {
+      "contextWindow": 272000,
+      "cost": {
+        "cacheRead": 0.4,
+        "cacheWrite": 10,
+        "input": 8,
+        "output": 40,
+        "tiers": [
+          {
+            "cacheRead": 0.8,
+            "cacheWrite": 20,
+            "input": 16,
+            "inputTokensAbove": 272000,
+            "output": 60
+          }
+        ]
+      },
+      "input": [
+        "text",
+        "image"
+      ],
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinkingLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
     }
   },
   "schemaVersion": 1

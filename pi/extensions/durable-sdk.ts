@@ -7,7 +7,7 @@
  */
 import { createRequire } from "node:module";
 
-export const PI_DURABLE_VERSION = "1.7.0";
+export const PI_DURABLE_VERSION = "1.11.0";
 
 const DURABLE = "@earendil-works/pi-durable";
 
