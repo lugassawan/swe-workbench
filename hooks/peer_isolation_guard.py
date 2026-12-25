@@ -143,6 +143,9 @@ def _denied_words(commands: list[list[str]], cwd: str, session: str) -> bool:
         ):
             start += 1
         program, args = os.path.basename(words[start]), words[start + 1 :]
+        # A path left in command position, as by a leading redirect, is still a read.
+        if _denied_path(os.path.normpath(os.path.join(cwd, _expand(words[start]))), session):
+            return True
         if program in AUTHOR_COMMANDS:
             return True
         if program == "cd":
@@ -166,13 +169,17 @@ def _denied_words(commands: list[list[str]], cwd: str, session: str) -> bool:
 
 
 def _denied_command(command: str, cwd: str, session: str) -> bool:
-    command = command.replace("\\\n", "")
     # A redirect reads or writes its target whichever program it is attached to.
     targets = re.findall(r"[<>]+[ \t]*[\"']?([^\s\"';|&()<>`]+)", command)
     if any(_denied_path(os.path.normpath(os.path.join(cwd, _expand(t))), session) for t in targets):
         return True
-    # Either reading may be the true one, so a hit in either denies.
-    return _denied_words(_quoted_split(command), cwd, session) or _denied_words(_blunt_split(command), cwd, session)
+    # Whether a backslash-newline joins or a quote hides depends on context, so a
+    # hit in any reading denies.
+    return any(
+        _denied_words(split(text), cwd, session)
+        for text in (command, command.replace("\\\n", ""))
+        for split in (_quoted_split, _blunt_split)
+    )
 
 
 def denied(tool: str, params: dict, cwd: str, session: str = "") -> bool:
