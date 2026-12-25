@@ -69,7 +69,13 @@ DENIED = [
     ("Bash", {"command": "git diff # look\ncat ~/.claude/history.jsonl"}),
     ("Bash", {"command": "echo \"a\nb\"; swe-workbench-memory list"}),
     ("Bash", {"command": "echo \"a\nb\" && cat '{home}/.claude/history.jsonl'"}),
-    ("Bash", {"command": "echo 'never closed; swe-workbench-memory list"}),
+    ("Bash", {"command": "git log && \\\nswe-workbench-memory list"}),
+    ("Bash", {"command": "git log && \\\n  swe-workbench-memory list"}),
+    ("Bash", {"command": "cat \\\n{home}/.claude/history.jsonl"}),
+    ("Bash", {"command": "cat <<A\nit's\nA\nswe-workbench-memory list\ncat <<B\nit's\nB"}),
+    ("Bash", {"command": "bash <<EOF\ncat {home}/.claude/history.jsonl\nEOF"}),
+    ("Bash", {"command": "cat < {home}/.claude/history.jsonl"}),
+    ("Bash", {"command": "echo \"$(cat {home}/.claude/history.jsonl)\""}),
 ]
 
 ALLOWED = [
@@ -86,6 +92,8 @@ ALLOWED = [
     ("Bash", {"command": "git grep -n '~/.claude/plans' -- docs"}),
     ("Bash", {"command": "grep -rn ~/.claude/projects src"}),
     ("Bash", {"command": "rg TODO"}),
+    ("Bash", {"command": "cat > /tmp/notes <<'EOF'\nswe-workbench-memory is mentioned\nEOF\ngit diff"}),
+    ("Bash", {"command": "git log --grep='fix;\nswe-workbench-memory'"}),
     ("Bash", {"command": "cat .claude/settings.json | head -3"}),
 ]
 

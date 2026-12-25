@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 
@@ -90,43 +89,85 @@ def _expand(word: str) -> str:
     return os.path.expanduser(word)
 
 
-def _words(line: str) -> list[str]:
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    return list(lexer)
-
-
-def _logical_lines(command: str) -> list[list[str]]:
-    """Words per line, joining lines that a quote or backslash holds open."""
-    lines: list[list[str]] = []
-    pending: list[str] = []
-    for line in command.splitlines():
-        pending.append(line)
-        try:
-            lines.append(_words("\n".join(pending)))
-        except ValueError:
-            continue
-        pending = []
-    # Never closed, so split on anything that could separate commands.
-    lines.extend(re.sub(r"[\"']", "", part).split() for part in re.split(r"[;&|()<>\n]", "\n".join(pending)))
-    return lines
+SHELLS = {"bash", "sh", "zsh"}
 
 
 def _simple_commands(command: str) -> list[list[str]]:
-    commands: list[list[str]] = []
-    # Line by line, so a comment only swallows the rest of its own line.
-    for words in _logical_lines(command):
-        commands.append([])
-        for word in words:
-            if word and set(word) <= set(";&|()<>"):
-                commands.append([])
+    """Words of each simple command, read in one pass the way a shell splits them."""
+    commands: list[list[str]] = [[]]
+    word: list[str] | None = None
+    heredocs: list[str] = []
+    delimiter_next = False
+    quote = ""
+    i, end = 0, len(command)
+
+    def close_word() -> None:
+        nonlocal word, delimiter_next
+        if word is not None:
+            text = "".join(word)
+            if delimiter_next:
+                delimiter_next = False
+                # A shell runs its heredoc, so those lines stay commands.
+                if not (commands[-1] and os.path.basename(commands[-1][0]) in SHELLS):
+                    heredocs.append(text)
             else:
-                commands[-1].append(word)
+                commands[-1].append(text)
+            word = None
+
+    while i < end:
+        char = command[i]
+        if char == "\\" and quote != "'" and i + 1 < end:
+            follower = command[i + 1]
+            if follower != "\n":
+                word = word if word is not None else []
+                word.append(follower if not quote or follower in '"\\$`' else char + follower)
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                word.append(char)
+        elif char in "\"'":
+            quote = char
+            word = word if word is not None else []
+        elif char == "#" and word is None:
+            newline = command.find("\n", i)
+            i = end if newline < 0 else newline
+            continue
+        elif char in " \t":
+            close_word()
+        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+            close_word()
+            delimiter_next = True
+            i += 3 if command.startswith("<<-", i) else 2
+            continue
+        elif char in "<>":
+            # A redirect target stays an operand of the command it feeds.
+            close_word()
+        elif char in ";&|()`\n":
+            close_word()
+            commands.append([])
+            while char == "\n" and heredocs:
+                delimiter = heredocs.pop(0)
+                while i + 1 < end:
+                    newline = command.find("\n", i + 1)
+                    newline = end if newline < 0 else newline
+                    line, i = command[i + 1 : newline], newline
+                    if line.strip() == delimiter:
+                        break
+        else:
+            word = word if word is not None else []
+            word.append(char)
+        i += 1
+    close_word()
     return [item for item in commands if item]
 
 
 def _denied_command(command: str, cwd: str, session: str) -> bool:
-    for words in _simple_commands(command):
+    # A substitution inside double quotes still runs.
+    substituted = [w for inner in re.findall(r"\$\(([^()]*)\)", command) for w in _simple_commands(inner)]
+    for words in _simple_commands(command) + substituted:
         start = 0
         while start < len(words) - 1 and (
             os.path.basename(words[start]) in WRAPPERS
