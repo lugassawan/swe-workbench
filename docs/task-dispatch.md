@@ -290,7 +290,7 @@ with the rest of the transcript.
 
 - Automated tests with pi-ai's faux provider, including a `SIGKILL` of the parent followed by a
   resume.
-- A real Pi 1.7.0 host with a scripted model, against a packaged install: foreground, the guard
+- A real Pi 1.7.0 host (not repeated on later pins) with a scripted model, against a packaged install: foreground, the guard
   block inside a child, background and its notice, abort during a parallel fan-out, `kill -9`
   followed by `--continue`, the `/swe-workbench-tasks` command and the headless refusal.
 - A real provider (`anthropic/claude-haiku-5-5`): foreground, background, and `kill -9` then resume.

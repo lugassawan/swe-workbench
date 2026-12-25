@@ -121,8 +121,10 @@ reproduces this matrix:
 Each advance is reviewed per tier, not applied uniformly — a tier with no real successor in the
 pinned catalog stays on its current model rather than being force-advanced:
 
-- **zai opus/sonnet** stay on `glm-5.3` — the pinned catalog carries no newer Z.AI flagship; both
-  tiers already share a model and are differentiated by thinking depth alone (below).
+- **zai opus/sonnet** stay on `glm-5.3`; the catalog's `glm-5.4` (same price) is not adopted. Both
+  tiers share a model and are differentiated by thinking depth alone (below).
+- **anthropic opus/sonnet and openai-codex opus** are held on purpose: `claude-opus-5-6`,
+  `claude-sonnet-5-6` and `gpt-6.3-astra` are in the pinned catalog but not adopted yet.
 - **google/antigravity sonnet** stays on `gemini-3.8-flash` (falling back to `gemini-3.7-flash`) —
   no Gemini 4 flash sibling exists in the pinned catalog yet.
 - **google/antigravity haiku** stays on `gemini-3.5-flash-lite` — no newer numeric flash-lite id

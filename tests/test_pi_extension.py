@@ -3520,57 +3520,19 @@ console.log(JSON.stringify(out));
 """
 
 
-# Verbatim id list + order from the installed SDK's bundled Anthropic catalog
-# (node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/
-# providers/data/anthropic.json) — NOT a clean one-id-per-tier fixture. This is deliberate:
-# multiple ids share the "opus"/"sonnet"/"haiku" substring (dated/versioned siblings of the bare
-# flagship id). resolveDispatch's exact-id matching must pick precisely the bare flagship id
-# despite these lookalikes sharing the pool, never a substring/nearby match.
-# Verbatim, alphabetically ordered chat-id inventory from each pinned provider-data file
-# (node_modules/@earendil-works/pi-ai's bundled catalog), not an invented one — so exact-id
-# matching is exercised against the real sibling/lookalike density a catalog bump actually
-# produces, never a convenient fixture that happens to omit an awkward case. Anthropic,
-# openai-codex, and zai below are the COMPLETE catalog for that provider (every chat id, 17/8/7
-# respectively); google (and the antigravity mirror derived from it) is a representative subset
-# of its larger 23-id catalog — just the ids MODEL_POLICY's opus/sonnet/haiku cells reference,
-# not the full lookalike density anthropic's block exercises.
-_ANTHROPIC_CANDIDATES = [
-    {"provider": "anthropic", "id": "claude-fable-5"},
-    {"provider": "anthropic", "id": "claude-fable-5-1"},
-    {"provider": "anthropic", "id": "claude-haiku-4-5"},
-    {"provider": "anthropic", "id": "claude-haiku-4-5-20251001"},
-    {"provider": "anthropic", "id": "claude-haiku-5-5"},
-    {"provider": "anthropic", "id": "claude-opus-4-5"},
-    {"provider": "anthropic", "id": "claude-opus-4-5-20251101"},
-    {"provider": "anthropic", "id": "claude-opus-4-6"},
-    {"provider": "anthropic", "id": "claude-opus-4-7"},
-    {"provider": "anthropic", "id": "claude-opus-4-8"},
-    {"provider": "anthropic", "id": "claude-opus-5"},
-    {"provider": "anthropic", "id": "claude-opus-5-5"},
-    {"provider": "anthropic", "id": "claude-sonnet-4-5"},
-    {"provider": "anthropic", "id": "claude-sonnet-4-5-20250929"},
-    {"provider": "anthropic", "id": "claude-sonnet-4-6"},
-    {"provider": "anthropic", "id": "claude-sonnet-5"},
-    {"provider": "anthropic", "id": "claude-sonnet-5-5"},
-]
-_CODEX_CANDIDATES = [
-    {"provider": "openai-codex", "id": "gpt-5.6-luna"},
-    {"provider": "openai-codex", "id": "gpt-5.6-sol"},
-    {"provider": "openai-codex", "id": "gpt-5.6-terra"},
-    {"provider": "openai-codex", "id": "gpt-6-astra"},
-    {"provider": "openai-codex", "id": "gpt-6-luna"},
-    {"provider": "openai-codex", "id": "gpt-6-sol"},
-    {"provider": "openai-codex", "id": "gpt-6.1-sol"},
-    {"provider": "openai-codex", "id": "gpt-6.1-terra"},
-]
-_ZAI_CANDIDATES = [
-    {"provider": "zai", "id": "glm-4.7"},
-    {"provider": "zai", "id": "glm-5-turbo"},
-    {"provider": "zai", "id": "glm-5.2"},
-    {"provider": "zai", "id": "glm-5.2-highspeed"},
-    {"provider": "zai", "id": "glm-5.3"},
-    {"provider": "zai", "id": "glm-5.3-flash"},
-]
+def _catalog_candidates(provider):
+    """Every chat id in the pinned catalog, read from the golden fixture that
+    test_pi_contract.py holds equal to it — so exact-id matching faces the real lookalike
+    siblings (dated and newer ids), and the pool cannot drift from a catalog bump."""
+    fixture = ROOT / "tests" / "fixtures" / "pi_model_catalog" / f"{provider}.json"
+    models = json.loads(fixture.read_text(encoding="utf-8"))["models"]
+    return [{"provider": provider, "id": model_id} for model_id in sorted(models)]
+
+
+_ANTHROPIC_CANDIDATES = _catalog_candidates("anthropic")
+_CODEX_CANDIDATES = _catalog_candidates("openai-codex")
+_ZAI_CANDIDATES = _catalog_candidates("zai")
+# google (and the antigravity mirror) is a subset: just the ids MODEL_POLICY references.
 _GOOGLE_CANDIDATES = [
     {"provider": "google", "id": "gemini-3.1-pro-preview"},
     {"provider": "google", "id": "gemini-3.5-flash-lite"},
