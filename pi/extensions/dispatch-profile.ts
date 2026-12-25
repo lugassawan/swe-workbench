@@ -96,7 +96,7 @@ function effectiveEffort(profile: DispatchProfile, agent: string, declaredEffort
 }
 
 function preloadPlan(profile: DispatchProfile, agent: string, skillIds: readonly string[]) {
-  if (profile !== "economy" || agent !== "reviewer") {
+  if (profile !== "economy" || (agent !== "reviewer" && agent !== "peer-reviewer")) {
     return { preloadSkillIds: skillIds, onDemandSkillIds: [] as readonly string[] };
   }
   return {

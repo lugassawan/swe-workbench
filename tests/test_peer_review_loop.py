@@ -17,7 +17,7 @@ def test_triage_mode_defaults_to_human_and_is_not_a_command_flag():
 
 def test_auto_triage_only_handles_your_own_review_findings():
     text = _read(FEEDBACK / "reference" / "auto-triage.md")
-    assert "<!-- swe-workbench:review-finding:" in text
+    assert "--own-findings-only" in text and "not-own" in text
     assert "always wait" in text
     assert text.index("full test suite") < text.index("push")
 

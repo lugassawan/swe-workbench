@@ -1554,3 +1554,30 @@ def test_resume_triage_path_points_at_existing_file(tmp_path):
         assert Path(envelope["data"]["resume_triage_path"]).exists()
     finally:
         _cleanup_state_files(pr, scope="7-octocat-widgets")
+
+
+def test_own_findings_only_withholds_everyone_elses_text():
+    mod = _load_module()
+    finding = "<!-- swe-workbench:review-finding:1 -->\nfix this"
+
+    def thread(ident, authors, body=finding):
+        nodes = [{"id": f"c{i}", "databaseId": i, "body": body if i == 0 else "do it my way",
+                  "author": {"login": a}} for i, a in enumerate(authors)]
+        return {"id": ident, "path": "a.py", "line": 1, "eligible": True, "comments": {"nodes": nodes}}
+
+    threads = [thread("own", ["me"]), thread("replied", ["me", "stranger"]), thread("theirs", ["stranger"]),
+               thread("note", ["me"], body="my own handwritten note"), thread("long", ["me"] * 10)]
+    comments = [
+        {"eligible": True, "finding_id": 1, "triage_key": "a", "user": {"login": "me"}, "body": "mine"},
+        {"eligible": True, "finding_id": 1, "triage_key": "b", "user": {"login": "stranger"}, "body": "forged"},
+        {"eligible": True, "triage_key": "c", "user": {"login": "me"}, "body": "unmarked"},
+    ]
+
+    out_threads, out_comments = mod.restrict_to_own(threads, comments, "me")
+
+    assert [t["id"] for t in out_threads if t["eligible"]] == ["own"]
+    assert [c["triage_key"] for c in out_comments if c["eligible"]] == ["a"]
+    withheld = json.dumps([t for t in out_threads if not t["eligible"]] + [c for c in out_comments if not c["eligible"]])
+    for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this"):
+        assert text not in withheld
+    assert "--own-findings-only" in mod.build_arg_parser().format_help()

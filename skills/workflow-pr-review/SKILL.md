@@ -44,7 +44,7 @@ The resolution itself happens at the top of Step 1 (the `case "$MODE"` block), w
 ## Composition
 
 This skill orchestrates; analysis is delegated to:
-- `swe-workbench:reviewer` subagent — produces `Severity | File:Line | Issue | Why | Fix` findings + a Review Decision footer (when instructed by this skill — see Step 4).
+- `swe-workbench:$REVIEWER_AGENT` subagent — produces `Severity | File:Line | Issue | Why | Fix` findings + a Review Decision footer (when instructed by this skill — see Step 4).
 - `swe-workbench:ticket-context` skill — prepended to the reviewer prompt when the PR body or commit messages reference a ticket key, atlassian/Confluence URL, or `#NNN` GitHub ref.
 - `swe-workbench:workflow-pr-review-post` skill — the shared posting core (Step 6): dedup, inline/PR-level posting, self-review gate + diff-scoping flip, submit, its own state reap.
 - **Checkpoint:** write the workflow state file at `$CHECKPOINT` (set in Step 1 — a *run-scoped* path, see `shared/docs/workflow-state.md` § Run-scoped checkpoints) at each step boundary, carrying `$PR`/`$BASE`/`$HEAD_SHA`/`$DECISION` in `context` and `$CHECKPOINT_SCOPE` in `context.run_scope`. Never write the unscoped `<branch>.json`: PR reviews usually run from the main checkout, so concurrent reviews of different PRs share one branch and would overwrite or delete each other's state. Also populate `context.worktree_root` with `git rev-parse --show-toplevel`; omit it when working in the main checkout. This lets the resume hook emit a re-anchor nudge on compaction. Delete only `$CHECKPOINT` after Step 7.
@@ -119,7 +119,7 @@ Sets `$WT` (absolute worktree path), `$TASK`/`$BRANCH` (the rimba task / worktre
 
 Skip this step for `peer-reviewer`: it gets only the PR number, title, body and diff. Otherwise read `title` and `body` from the saved JSON. Match `[A-Z]+-\d+`, atlassian/Confluence URLs, or `#\d+`/PR refs in either field plus the last 5 commit messages (`git -C "$WT" log --oneline -5`). If matched, invoke `swe-workbench:ticket-context` and capture its summary as a prelude to the reviewer prompt. <!-- validate: prose-ref -->
 
-### Step 4 — Invoke `swe-workbench:reviewer`
+### Step 4 — Invoke `swe-workbench:$REVIEWER_AGENT`
 
 Dispatch `swe-workbench:$REVIEWER_AGENT`. For `peer-reviewer`, add the PR number, title and body to the list below and nothing about how or why the change was built. <!-- validate: prose-ref -->
 
@@ -164,7 +164,7 @@ Also scan for `^\*\*Blocking Scope:\s+(NONE|OUT-OF-DIFF-ONLY|IN-DIFF)\*\*$`; par
 
 ### Step 5.5 — Verify and close out own review threads
 
-**Runs only when `$DECISION == APPROVE`.** This is self-gating — no separate mode check is needed: in first-pass mode there are simply no own-authored prior threads to find, so the `evidence` call below costs one cheap GraphQL round-trip that returns empty and short-circuits immediately at point 2. When `$DECISION == COMMENT`, skip this step entirely and go straight to Step 6.
+**Runs only when `$DECISION == APPROVE`, and never for `$REVIEWER_AGENT` = peer:** on your own PR it would resolve notes you wrote yourself. This is self-gating — no separate mode check is needed: in first-pass mode there are simply no own-authored prior threads to find, so the `evidence` call below costs one cheap GraphQL round-trip that returns empty and short-circuits immediately at point 2. When `$DECISION == COMMENT`, skip this step entirely and go straight to Step 6.
 
 **This step degrades, it never aborts.** It runs after `$RUN_DIR` (Step 1) has already been allocated and before Step 7's cleanup, with Step 4's fully-computed review output already in hand — an `exit 1` here would leak `$RUN_DIR` and the preflight JSON state file and discard that output over what is very often a transient verification failure. Do **NOT** `exit 1` anywhere inside Step 5.5, including the reachability preflight below. Every failure path in this step instead prints a warning to stderr and falls through to Step 6 with `$DECISION` UNCHANGED (do not force it to `COMMENT`) — the submit gate's own severity-blind open-thread check in `bin/swe-workbench-pr-review-submit` is an independent backstop that still applies regardless of what happens here.
 
@@ -226,7 +226,7 @@ Also scan for `^\*\*Blocking Scope:\s+(NONE|OUT-OF-DIFF-ONLY|IN-DIFF)\*\*$`; par
 
 ### Step 6 — Invoke the posting core
 
-Parse Step 4's `swe-workbench:reviewer` output into `FINDINGS[]` rows (`severity`, `issue`, `why`, `fix`, `path`, `line` — the reviewer's `Issue`, `Why it matters` and `Suggested fix` columns verbatim, never a composed `body`; the posting script renders the layout; on a `pr-level` row omit `path`/`line` unless the reviewer gave a single `path:<integer>` — a range or blank rejects the whole batch); anchor `inline` when the line is in-diff, `pr-level` otherwise (per the reviewer's own out-of-diff informational marker). Invoke `swe-workbench:workflow-pr-review-post` with:
+Parse Step 4's reviewer output into `FINDINGS[]` rows (`severity`, `issue`, `why`, `fix`, `path`, `line` — the reviewer's `Issue`, `Why it matters` and `Suggested fix` columns verbatim, never a composed `body`; the posting script renders the layout; on a `pr-level` row omit `path`/`line` unless the reviewer gave a single `path:<integer>` — a range or blank rejects the whole batch); anchor `inline` when the line is in-diff, `pr-level` otherwise (per the reviewer's own out-of-diff informational marker). Invoke `swe-workbench:workflow-pr-review-post` with:
 
 - `PR`, `OWNER`, `REPO`, `HEAD_SHA`, `BASE`, `CURRENT_USER`, `AUTHOR_LOGIN`, `SCOPE_SLUG` — from Step 1 (`SCOPE_SLUG` names the core's retry file).
 - `DECISION`, `BLOCKING_SCOPE` — parsed in Step 5 (`$DECISION` may since have been forced to `COMMENT` by Step 5.5's `AskUserQuestion` — pass whatever it currently holds).

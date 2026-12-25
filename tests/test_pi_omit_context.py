@@ -21,6 +21,8 @@ for (const name of ["peer-reviewer", "reviewer"]) {
   await runSubagentAttempt(pi, { prompt: "p", systemPrompt: "s", toolNames: ["read"], cwd: ".",
     omitContextFiles: spec.omitClaudeMd }).catch(() => {});
 }
+const { startedWithoutContextFiles } = await import("./pi/extensions/guards.ts");
+out.skips = [startedWithoutContextFiles(out["peer-reviewer"]), startedWithoutContextFiles(out.reviewer)];
 console.log(JSON.stringify(out));
 """
 
@@ -32,3 +34,6 @@ def test_only_the_peer_starts_without_context_files():
     args = json.loads(result.stdout.strip().splitlines()[-1])
     assert "--no-context-files" in args["peer-reviewer"]
     assert "--no-context-files" not in args["reviewer"]
+    assert args["skips"] == [True, False]
+    guards = (ROOT / "pi" / "extensions" / "guards.ts").read_text(encoding="utf-8")
+    assert guards.count("|| startedWithoutContextFiles(process.argv)) return;") == 2

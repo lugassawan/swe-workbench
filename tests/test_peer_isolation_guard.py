@@ -15,18 +15,19 @@ GUARD = ROOT / "hooks" / "peer_isolation_guard.py"
 def home(tmp_path):
     for folder in (".claude/projects/slug/memory", ".claude/projects/slug/s1/tool-results",
                    ".claude/agent-memory", ".claude/plans", ".local/state/swe-workbench/memory",
-                   "repo/src"):
+                   "repo/src", "repo/.claude/agent-memory"):
         (tmp_path / folder).mkdir(parents=True)
     return tmp_path
 
 
 def run(home, tool, tool_input, agent="swe-workbench:peer-reviewer"):
     payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
-               "cwd": str(home / "repo")}
+               "cwd": str(home / "repo"), "session_id": "s1"}
     if agent is not None:
         payload["agent_type"] = agent
     env = {k: v for k, v in _CLEAN_ENV.items()
-           if k not in ("CLAUDE_CONFIG_DIR", "XDG_STATE_HOME", "SWE_WORKBENCH_MEMORY_STATE_DIR")}
+           if k not in ("CLAUDE_CONFIG_DIR", "XDG_STATE_HOME", "SWE_WORKBENCH_MEMORY_STATE_DIR",
+                        "SWE_WORKBENCH_HANDOFF_STATE_DIR")}
     result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True,
                             capture_output=True, env={**env, "HOME": str(home)}, check=True)
     if not result.stdout:
@@ -53,6 +54,17 @@ DENIED = [
     ("Bash", {"command": "ls {home}/.claude/plans"}),
     ("Bash", {"command": "git log && swe-workbench-memory render"}),
     ("Skill", {"skill": "swe-workbench:memory"}),
+    ("Skill", {"skill": "swe-workbench:handoff"}),
+    ("Read", {"file_path": "{home}/.local/state/swe-workbench/handoff/v1/a.json"}),
+    ("Read", {"file_path": "{home}/.claude/projects/slug/other/tool-results/t.txt"}),
+    ("Grep", {"pattern": "x", "path": "{home}/repo/.claude"}),
+    ("Bash", {"command": "cat \"$HOME\"/.claude/CLAUDE.md"}),
+    ("Bash", {"command": "cd ~ && cat .claude/CLAUDE.md"}),
+    ("Bash", {"command": "cat .claude/agent-memory/x/MEMORY.md"}),
+    ("Bash", {"command": "grep -r foo ~"}),
+    ("Bash", {"command": "find ~ -name x.md"}),
+    ("Bash", {"command": "env swe-workbench-memory list"}),
+    ("Bash", {"command": "timeout 5 python3 bin/swe-workbench-handoff list"}),
 ]
 
 ALLOWED = [
@@ -66,6 +78,10 @@ ALLOWED = [
     ("Bash", {"command": "grep -n swe-workbench-memory bin/README.md"}),
     ("Bash", {"command": "cat ~/.claude/projects/slug/s1/tool-results/t.txt"}),
     ("Skill", {"skill": "swe-workbench:principle-security"}),
+    ("Bash", {"command": "git grep -n '~/.claude/plans' -- docs"}),
+    ("Bash", {"command": "grep -rn ~/.claude/projects src"}),
+    ("Bash", {"command": "rg TODO"}),
+    ("Bash", {"command": "cat .claude/settings.json | head -3"}),
 ]
 
 

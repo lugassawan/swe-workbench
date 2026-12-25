@@ -10,17 +10,19 @@ When it runs, it replaces the "run `/swe-workbench:review`?" prompt.
 
 ## Rounds
 
-At most three reviews. For each round:
+At most three reviews. Keep the round number and the ledger in the workflow state file
+(`context.peer_review`), so compaction cannot reset the cap. For each round:
 
 1. Invoke `swe-workbench:workflow-pr-review` with `REVIEWER_AGENT=peer-reviewer`, `MODE=first-pass`
    in round one and `MODE=followup` after. Pass it the PR number and nothing about the work.
-2. Check each finding against the ledger. A finding with the same path and concern as an earlier
-   one, however reworded, keeps the earlier disposition and is not fixed again.
-3. Stop if nothing new is Medium or above.
+   Stop if the review aborts or its posting is not confirmed.
+2. Check each finding against the ledger by path and concern, however it is worded. A repeat of a
+   CLARIFIED finding keeps that disposition. A repeat of an ADDRESSED one is still open.
+3. Stop if nothing but CLARIFIED repeats is Medium or above.
 4. Stop if this was the third review. The cap is checked here, before fixing, so no fix ships
    unreviewed.
-5. Invoke `swe-workbench:workflow-address-feedback` with `TRIAGE_MODE=auto`, and record each
-   finding's path, concern, disposition and commit in the ledger.
+5. Invoke `swe-workbench:workflow-address-feedback` with `TRIAGE_MODE=auto` and the ledger, then
+   record each finding's path, concern, disposition and commit in the ledger.
 6. Stop if tests failed, the pass made no edits, or a reply or resolve failed.
 
 Ask the user only when the code cannot settle a finding.
