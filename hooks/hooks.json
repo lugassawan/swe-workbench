@@ -2,7 +2,7 @@
   "hooks": {
     "PermissionRequest": [
       {
-        "matcher": "^mcp__plugin_context-mode_context-mode__ctx_execute$",
+        "matcher": "^mcp__plugin_context-mode_context-mode__(ctx_execute|ctx_search|ctx_stats)$",
         "hooks": [
           {
             "type": "command",

@@ -12,7 +12,7 @@ Install them via `/plugin marketplace add …` + `/plugin install …` before us
 
 ## Context-mode approval (optional)
 
-The opt-in plan-mode permission hook requires the context-mode MCP server and
+The opt-in permission hook requires the context-mode MCP server and
 `python3` on Claude Code's hook PATH. It supports trusted macOS/Linux shell
 environments only; the plugin does not install context-mode. See the
 [hook instructions and security boundary](hooks.md#opt-in-context-mode-approval).
