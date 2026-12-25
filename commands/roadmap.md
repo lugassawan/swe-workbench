@@ -3,6 +3,8 @@ description: Turn a goal into a phased roadmap, saved as a file or as a GitHub P
 argument-hint: <goal> [--output file|github] [--grill | --standard]
 ---
 
+<!-- swb-phase: plan -->
+
 The user wants a roadmap for: $ARGUMENTS
 
 If $ARGUMENTS contains a ticket reference, invoke `swe-workbench:ticket-context` first and prepend its structured summary to the delegation context below. Skip if $ARGUMENTS is free-text with no recognizable ref.
@@ -27,6 +29,10 @@ A GitHub run that stopped part-way leaves a ledger and the approved roadmap it w
 ## Draft
 
 Delegate to the `swe-workbench:product-manager` subagent in **Roadmap mode** with the goal, the resolved decisions and any ticket context. It drafts only: it writes no file and runs no mutating command. Strip its trailing `SWB-CANARIES-APPLIED:` line and any preamble, then print the whole roadmap. Apply the user's edits to that draft before going on.
+
+## Approval
+
+Gathering and drafting come first; writing comes only after the user approves the roadmap. Where the harness has a plan approval step (Pi's plan phase), save the draft under `~/.pi/agent/plans/`, the one place writable until then, and call `submit_plan` with it; a resumed roadmap is submitted the same way. After approval the roadmap is a document to publish, not a code plan: go on with **Destination** and the output steps below, with no branch, no Workflow section and none of the Branch-to-Deliver lifecycle. Elsewhere, the user's go-ahead on the printed roadmap is the approval.
 
 **Destination.** When `--output` was not given, ask via `AskUserQuestion` — header "Output", options **File** (a single document, local or Google Drive) and **GitHub** (a Project, one milestone per phase, one issue per work item). With no UI to ask, leave the roadmap in the chat and stop.
 

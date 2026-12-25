@@ -101,9 +101,13 @@ def test_resume_reuses_the_saved_roadmap_instead_of_redrafting():
     assert ".roadmap.md" in text
 
 
-def test_command_does_not_arm_pi_plan_mode():
-    # The command writes files itself, which Pi's plan gate would block.
-    assert "swb-phase" not in _command()
+def test_command_arms_pi_plan_mode_and_writes_only_after_approval():
+    text = _command()
+    assert text.split("---\n", 2)[2].lstrip().startswith("<!-- swb-phase: plan -->")
+    approval = _section(text, "## Approval", "**Redaction.**")
+    assert "submit_plan" in approval and "~/.pi/agent/plans/" in approval
+    assert "no branch" in approval
+    assert text.index("## Draft") < text.index("## Approval") < text.index("## File output")
 
 
 def test_temp_files_use_a_sanctioned_cleanup_prefix():
