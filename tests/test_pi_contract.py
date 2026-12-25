@@ -99,7 +99,7 @@ PI_SUBSTITUTE_ARGS_RE = re.compile(
 
 # The complete key vocabulary agents/*.md frontmatter uses today. A new key (e.g. a future
 # Phase 7 `pi:` override block) must be added here deliberately, not discovered by CI red.
-FRONTMATTER_KEYS = {"name", "description", "model", "effort", "tools", "skills", "omitClaudeMd"}
+FRONTMATTER_KEYS = {"name", "description", "model", "effort", "tools", "skills", "omitclaudemd"}
 
 # Union of every agents/*.md `model:` value. Mirrors model-policy.ts's KNOWN_MODEL_TIERS — a new
 # tier value on disk not also added to that module's MODEL_POLICY would resolve to nothing
