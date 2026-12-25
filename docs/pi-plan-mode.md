@@ -20,10 +20,9 @@ rows are the definition.)*
   after its frontmatter; the adapter arms the gate on it in the expanded prompt at
   `before_agent_start`. Content-keyed, never filename-keyed; inventory ratchet-tested.
 - **Plan-armed set** — `architect`, `audit-codebase`, `bump-stack`, `capture`, `debug`, `design`, <!-- validate: prose-ref -->
-  `document`, `extend`, `hotfix`, `implement`, `migrate`, `refactor`,
-  `roadmap`.
+  `document`, `extend`, `hotfix`, `implement`, `migrate`, `refactor`.
 - **Neutral by design** — `address-feedback`, `cleanup-merged`, `codebase-knowledge`, <!-- validate: prose-ref -->
-  `converge`, `doctor`, `handoff`, `memory`, `report-issue`, `review`, `security-review`, <!-- validate: prose-ref -->
+  `converge`, `doctor`, `handoff`, `memory`, `report-issue`, `review`, `roadmap`, `security-review`, <!-- validate: prose-ref -->
   `sync`, `test` carry no marker: execution cost is delegated or short-lived, so no auto-flip.
 - **Arming — latest explicit plan command wins** — a marker arms plan phase from ANY state
   and best-effort flips to the opus-tier plan model; re-invocation re-arms idempotently.

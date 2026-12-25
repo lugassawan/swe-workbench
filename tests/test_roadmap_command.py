@@ -60,7 +60,7 @@ def test_file_output_redacts_only_inside_a_public_repo():
         "gh api repos/{owner}/{repo}/milestones",
         "gh issue create",
         "--milestone",
-        "--project",
+        "gh project item-add",
         "swe-workbench-redact",
         "gh label list",
         "gh issue list --search",
@@ -80,7 +80,30 @@ def test_github_output_orders_creation_and_resumes_from_a_ledger():
 
 
 def test_nothing_is_written_before_confirm():
-    assert _command().count("`confirm`") >= 2
+    text = _command()
+    local = _section(text, "## File output", "## GitHub output")
+    assert local.index("`confirm`") < local.index("**Write.**")
+    remote = _section(text, "## GitHub output", "## Cleanup")
+    assert remote.index("`confirm`") < remote.index("gh project create")
+
+
+def test_issues_are_never_attached_to_the_project_by_title():
+    creates = [l for l in _command().splitlines() if "gh issue create" in l]
+    assert creates
+    for line in creates:
+        command = line.split("`gh issue create", 1)[1].split("`", 1)[0]
+        assert "--project" not in command
+
+
+def test_resume_reuses_the_saved_roadmap_instead_of_redrafting():
+    text = _command()
+    assert text.index("## Resume") < text.index("## Draft")
+    assert ".roadmap.md" in text
+
+
+def test_command_does_not_arm_pi_plan_mode():
+    # The command writes files itself, which Pi's plan gate would block.
+    assert "swb-phase" not in _command()
 
 
 def test_temp_files_use_a_sanctioned_cleanup_prefix():
