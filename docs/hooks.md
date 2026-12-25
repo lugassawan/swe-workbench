@@ -29,28 +29,32 @@ git log --oneline -5 | head -c 400
 | --- | --- |
 | `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `sort`, `uniq`, `cut` | A fixed list of flags, all before the first operand. No `grep -r` or `-f`, `tail -f`, `sort -o` or `-T`; `uniq` takes one file (a second is its output). |
 | `sed` | Only `sed -n 'N,Mp'` or `sed -n 'Np'`. |
-| `jq` | A fixed list of flags. No `env`, `$ENV`, `-f`, `-L`, `import`, `include`, `--rawfile` or `--slurpfile`. |
+| `jq` | A fixed list of flags. No `env`, `$ENV`, `-f`, `-L`, `import`, `include`, `--rawfile` or `--slurpfile`, and no `def`, `range`, `repeat`, `recurse`, `combinations`, `limit`, `while` or `until`. |
 | `find` | Name, type, size, depth and time tests. No `-exec`, `-delete`, `-ok` or `-fprint*`. |
-| `git` | `log`, `diff`, `show`, `status`, `grep`, `ls-files`, `blame`, `rev-parse` with listed flags. No `-c`, `-C`, `--output`, `--ext-diff`, `--textconv`, `--no-index` or `grep -O`, no pathspec globs or magic, and no `git` in a request that also uses `cd`. |
+| `git` | `log`, `diff`, `show`, `status`, `grep`, `ls-files`, `blame`, `rev-parse` with listed flags. No global `-c` or `-C`, no `--output`, `--ext-diff`, `--textconv`, `--no-index`, `grep -O` or `%G` formats, no pathspec globs, escapes or magic, `diff` operands only inside the repository, and no `git` in a request that also uses `cd`. |
 | `cd`, `echo` | `cd` with one path; `echo` without options or backslashes. |
 
 Commands are named bare or under `/bin` or `/usr/bin`, at most eight per request,
 joined by `;`, newlines, `|`, `&&` or `||`. Redirects, substitutions, unquoted
-globs, variables, background runs and other languages prompt. So does anything
+globs, braces, parentheses, variables, comments, blank lines, a word starting
+`~` or `=`, `$` or backslash in double quotes, stacked or very long counted
+repetitions in a `grep`, `git` or `find` pattern, background runs and other languages prompt. So does anything
 not listed: a flag missing from the list costs a prompt, while one missing from a
 denylist would permit a write.
 
 **Credential operands are refused**, after symlinks are resolved and including the
 path in `rev:path`: `.env*`, anything under `.ssh`, `.aws`, `.gnupg`, `.kube` or
-`.docker`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.usqlpass`,
-`.git-credentials`, `*.pem`, `gh/hosts.yml`, the `usql` config folders and
-`/proc`. Devices and FIFOs are refused too. `Read(...)` deny rules do not inspect
+`.docker`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.usqlpass`, `.my.cnf`,
+`.vault-token`, `.git-credentials` and `credentials` files, SSH private keys by
+name, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `gh/hosts.yml`, the `usql`
+and `gcloud` config folders, `/proc`, `/.vol`, `/.nofollow` and `/.resolve`. Devices and FIFOs are refused too. `Read(...)` deny rules do not inspect
 paths inside `ctx_execute` code, so this list is the hook's own.
 
 **Security boundary:** this is not a sandbox or confidentiality filter. It checks
 only the operands you can see in the command. A search or diff can still print a
 secret that sits in a tracked or unlisted file, and any other file you can read,
-inside or outside the workspace, qualifies. Output size is not limited.
+inside or outside the workspace, qualifies. Output size and memory are not
+limited: a listed command can still be made to use a great deal of either. `git status` and `git diff` may refresh `.git/index`.
 `PATH`, local and global git config (which can name programs that `git diff`,
 `log`, `show` and `status` run), the shell and its startup files, the inherited
 environment, Python and the context-mode runtime are trusted. A relative path is

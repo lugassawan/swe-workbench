@@ -115,7 +115,7 @@ ALLOWED = [
     "git status --short",
     "git log --oneline -20",
     "git log -n 5 --format=%h main..HEAD",
-    "git diff --stat HEAD~1".replace("HEAD~1", "'HEAD~1'"),
+    "git diff --stat HEAD~1",
     "git diff --cached -- src/a.py",
     "git show HEAD:src/a.py",
     "git --no-pager log --graph --all",
@@ -124,6 +124,19 @@ ALLOWED = [
     "git blame -L 1,20 a.py",
     "git rev-parse --show-toplevel",
     "; ".join(["echo"] * 8),
+    "echo '=== diff ==='; echo ---",
+    "grep '=foo' README.md",
+    "git log HEAD~5..HEAD",
+    "git log -n5 --oneline",
+    "git log -S needle -M -C90 --oneline",
+    "git diff -U5",
+    "git blame -M -C -L 1,20 a.py",
+    "git diff main..feature -- src",
+    "git show 'HEAD@{1}'",
+    "git log -1 --format=%H%x20%s",
+    "jq '.include' tsconfig.json",
+    "jq '.range.def' a.json",
+    "grep -E 'a{1,3}' a.py",
 ]
 
 REFUSED = [
@@ -227,6 +240,63 @@ REFUSED = [
     "cat /dev/zero",
     "head -c 5 /dev/random",
     "cat /proc/self/environ",
+    "cat /.vol/1/2",
+    # git values it would not take from the next word
+    "git diff -U .env",
+    "git show -U .env",
+    "git log -pU .env",
+    "git log -U --output=out",
+    "git diff -U --output=out",
+    "git show -U --ext-diff",
+    "git blame -CL .env",
+    "git blame -ML .env",
+    "git blame -CL --contents=.env a.py",
+    "git blame -ML --contents=.env a.py",
+    "git log -n --output=out",
+    "git log -S --output=out",
+    "git blame -L --contents=.env a.py",
+    # git names files that the word does not spell
+    "git show 'HEAD^{/a:b}:.env'",
+    "git show 'HEAD@{2026-12-26 10:00}:.env'",
+    "git diff HEAD:README..HEAD:.env",
+    "git log -p -- '\\.env'",
+    "git grep -n x -- '\\.env'",
+    "git show HEAD -- '.e\\nv'",
+    # diff outside the repository is an implicit --no-index
+    "git diff ../empty ../other",
+    "git diff ../empty .",
+    "git diff /dev/null a.py",
+    "git diff hosts.yml /home/u/.config",
+    # runs gpg or ssh-keygen
+    "git log -1 '--format=%G?'",
+    "git log -1 '--pretty=%+GS'",
+    # unbounded memory
+    "jq -n '[range(1e12)]'",
+    "jq -n 'repeat(1)'",
+    "jq -n 'def f: f; f'",
+    "grep -E '(((a{1,99}){1,99}){1,99}){1,99}' a.py",
+    "git grep -E '(a{1,99}){1,99}'",
+    "jq -n '$ ENV'",
+    "cat a=~",
+    # an empty quoted prefix still expands in zsh
+    'echo ""~/x',
+    "echo ''=ls",
+    # lookups by inode, and BSD's old follow syntax
+    "cat /.nofollow/.vol/1/2",
+    "cat /.resolve/0/.vol/1/2",
+    "tail +1f a.log",
+    # git collapses ".." before deciding a path is outside the repository
+    "git diff sub/../a.py b.py",
+    # memory
+    "git log -G '(((a{1,255}){1,255}){1,255})'",
+    "git log '--grep=(a{1,9}){1,9}'",
+    "find . -regex '(a{1,99}){1,99}'",
+    "grep -E '(" + "a" * 300 + "){255}' a.py",
+    "git log '--date=format:%1000000000d'",
+    "jq -n '[0|recurse(.+1)]'",
+    "jq -n '[limit(1000000000; 0)]'",
+    "jq -n '[[0,1]|combinations(40)]'",
+    "jq -n '$#ENV'",
 ]
 
 CREDENTIALS = [
@@ -250,12 +320,24 @@ CREDENTIALS = [
     "/home/u/Library/Application Support/usql/config.yaml",
     "/home/u/.git-credentials",
     "certs/server.pem",
+    "certs/server.key",
+    "certs/bundle.p12",
+    "deploy/prod.env",
+    "/home/u/id_rsa",
+    "/home/u/id_ed25519",
+    "/home/u/.claude/.credentials.json",
+    "/home/u/.config/gcloud/application_default_credentials.json",
+    "/home/u/.config/git/credentials",
+    "/home/u/.cargo/credentials.toml",
+    "/home/u/.vault-token",
+    "/home/u/.my.cnf",
 ]
 
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     return tmp_path
 
@@ -292,6 +374,26 @@ def test_symlink_to_a_credential_is_refused_from_any_candidate_directory(project
     assert not hook.is_read_only_shell("cat notes", str(elsewhere))
     (elsewhere / "inner").symlink_to(project / ".env")
     assert not hook.is_read_only_shell(f"cd {elsewhere}; cat inner", str(project))
+
+
+def test_git_diff_needs_a_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    assert not hook.is_read_only_shell("git diff a b", str(tmp_path))
+
+
+def test_git_diff_ignores_a_directory_that_only_looks_like_a_repository(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    assert not hook.is_read_only_shell("git diff a b", str(tmp_path))
+
+
+def test_cd_follows_the_shell_through_a_symlinked_parent(project):
+    (project / ".env").write_text("K=v\n")
+    (project / "a").mkdir()
+    (project / "a" / "notes").symlink_to(project / ".env")
+    (project / "deep" / "er").mkdir(parents=True)
+    (project / "a" / "link").symlink_to(project / "deep" / "er")
+    assert not hook.is_read_only_shell("cd a/link/..; cat notes", str(project))
 
 
 def test_relative_operand_without_any_known_directory_is_refused(monkeypatch):

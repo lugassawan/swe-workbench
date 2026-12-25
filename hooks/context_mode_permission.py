@@ -48,9 +48,6 @@ def parse_commands(code: str) -> list[list[str]]:
         finish_word()
         if not words:
             raise UnsafeShell
-        # zsh expands a leading "=" to a command's path.
-        if any(item.startswith("=") for item in words):
-            raise UnsafeShell
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
             raise UnsafeShell
         if words[0] in {
@@ -106,9 +103,13 @@ def parse_commands(code: str) -> list[list[str]]:
             elif char == "&":
                 raise UnsafeShell
             finish_command(operator)
-        elif char in "$`\\<>(){}*?[~":
+        elif char in "$`\\<>(){}*?[":
             raise UnsafeShell
-        elif char == "#" and not started:
+        # Mid-word these are literal; "HEAD~1" is ordinary, "~/x" and "a=~" expand.
+        elif char == "~" and (not word or word[-1] in "=:"):
+            raise UnsafeShell
+        # zsh expands a leading "=" to a command's path.
+        elif char in "#=" and not word:
             raise UnsafeShell
         else:
             word.append(char)
@@ -165,22 +166,27 @@ _LOG_EQUALS = {
     "--format", "--pretty", "--max-count", "--since", "--until", "--author", "--grep",
     "--date", "--abbrev", "--unified", "--diff-filter", "--stat",
 }
+_ARG = r"[^-].*"
+_PICKAXE = {"n": NUMBER, "S": _ARG, "G": _ARG}
+
+# Git options whose value is optional are read from the same word only, never the next one.
+ATTACHED = {"log": "UMC", "show": "U", "diff": "UMC", "blame": "MC"}
 
 # subcommand -> (short flags, short flags taking a value, long flags, long=value flags, accepts -N)
 GIT = {
-    "log": ("psw", "nUSG", _LOG, _LOG_EQUALS, True),
-    "show": ("psw", "nU", _LOG, _LOG_EQUALS, True),
-    "diff": ("pswMR", "USG", _DIFF, {"--unified", "--diff-filter", "--stat", "--abbrev"}, False),
+    "log": ("psw", _PICKAXE, _LOG, _LOG_EQUALS, True),
+    "show": ("psw", {"n": NUMBER}, _LOG, _LOG_EQUALS, True),
+    "diff": ("pswR", {"S": _ARG, "G": _ARG}, _DIFF, {"--unified", "--diff-filter", "--stat", "--abbrev"}, False),
     "status": (
         "sbz",
-        "",
+        {},
         {"--short", "--branch", "--porcelain", "--long", "--ignored", "--no-renames", "-uno", "-uall"},
         {"--porcelain", "--untracked-files"},
         False,
     ),
     "grep": (
         "EFGHILPchilnow",
-        "eABC",
+        {"e": _ARG, "A": NUMBER, "B": NUMBER, "C": NUMBER},
         {"--line-number", "--name-only", "--files-with-matches", "--count", "--cached",
          "--heading", "--break"},
         {"--max-depth"},
@@ -188,16 +194,16 @@ GIT = {
     ),
     "ls-files": (
         "cdmosz",
-        "",
+        {},
         {"--cached", "--modified", "--others", "--exclude-standard", "--stage", "--deleted",
          "--error-unmatch", "--full-name"},
         set(),
         False,
     ),
-    "blame": ("eflnstwMC", "L", {"--porcelain", "--line-porcelain"}, {"--date"}, False),
+    "blame": ("eflnstw", {"L": r"[0-9]+(,[+]?[0-9]+)?"}, {"--porcelain", "--line-porcelain"}, {"--date"}, False),
     "rev-parse": (
         "q",
-        "",
+        {},
         {"--show-toplevel", "--abbrev-ref", "--short", "--verify", "--git-dir", "--quiet",
          "--git-common-dir", "--is-inside-work-tree", "--show-prefix", "--symbolic-full-name"},
         {"--short"},
@@ -206,7 +212,14 @@ GIT = {
 }
 
 SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker"}
-SECRET_NAMES = {".netrc", ".npmrc", ".pypirc", ".pgpass", ".usqlpass", ".git-credentials"}
+SECRET_NAMES = {
+    ".netrc", ".npmrc", ".pypirc", ".pgpass", ".usqlpass", ".git-credentials", ".vault-token",
+    ".my.cnf", "credentials", "credentials.json", ".credentials.json", "credentials.toml",
+    "application_default_credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+}
+SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
+INODE_PREFIXES = {".vol", ".nofollow", ".resolve"}
+SECRET_FOLDERS = (".config/usql", "application support/usql", ".config/gcloud")
 
 
 def _text(value: str) -> bool:
@@ -222,11 +235,11 @@ def _credential(path: str) -> bool:
     return (
         any(part.startswith(".env") or part in SECRET_DIRS for part in parts)
         or parts[-1] in SECRET_NAMES
-        or parts[-1].endswith(".pem")
+        or parts[-1].endswith(SECRET_SUFFIXES)
         or parts[-2:] == ["gh", "hosts.yml"]
-        or ".config/usql" in joined
-        or "application support/usql" in joined
-        or (path.startswith("/") and parts[0] == "proc")
+        or any(folder in joined for folder in SECRET_FOLDERS)
+        # Process memory, and macOS lookup of a file by inode instead of name.
+        or (path.startswith("/") and (parts[0] == "proc" or bool(INODE_PREFIXES & set(parts))))
     )
 
 
@@ -255,11 +268,9 @@ def _split(args: list[str], name: str) -> tuple[list[str], set[str]] | None:
     rest = iter(args)
     for arg in rest:
         if not options or arg == "-" or not arg.startswith("-"):
-            # GNU reads a later "-x" as an option and BSD as a file, so refuse both.
-            if options and operands and arg.startswith("-") and arg != "-":
-                return None
             operands.append(arg)
             continue
+        # GNU reads a later "-x" as an option and BSD as a file, so refuse both.
         if operands:
             return None
         if arg == "--":
@@ -299,8 +310,11 @@ def _jq_files(args: list[str]) -> list[str] | None:
     if index >= len(args):
         return None
     program, files = args[index], args[index + 1 :]
-    # ".env" is a field; a bare "env" or "$ENV" is the process environment.
-    if re.search(r"(?<![A-Za-z0-9_.])env(?![A-Za-z0-9_])|\$ENV|\b(import|include|modulemeta)\b", program):
+    # ".env" is a field; a bare "env" or "$ENV" is the process environment. The generators
+    # can exhaust memory long before the timeout.
+    banned = r"env|import|include|modulemeta|range|repeat|recurse|combinations|limit|while|until|def"
+    # jq also reads "$ ENV" and "$#comment\nENV" as "$ENV".
+    if re.search(rf"(?<![A-Za-z0-9_.$])({banned})(?![A-Za-z0-9_])|\$(?:ENV|[\s#])", program):
         return None
     if any(item.startswith("-") for item in files):
         return None
@@ -328,13 +342,43 @@ def _find_paths(args: list[str]) -> list[str] | None:
     return paths
 
 
+def _heavy_pattern(args: list[str]) -> bool:
+    """Stacked or long counted repetitions, and huge field widths, can take gigabytes."""
+    return any(
+        len(re.findall(r"\{[0-9,]", arg)) > 1
+        or (len(arg) > 256 and re.search(r"\{[0-9,]", arg))
+        or re.search(r"%[-+ _0^#]*[0-9]{4,}", arg)
+        for arg in args
+    )
+
+
+def _repository(base: str) -> bool:
+    marker = os.path.join(base, ".git")
+    return os.path.isfile(marker) or os.path.isfile(os.path.join(marker, "HEAD"))
+
+
+def _inside_repository(operand: str, bases: list[str]) -> bool:
+    # git collapses ".." textually, so realpath cannot say where it will decide the path is.
+    if ".." in operand.split("/"):
+        return False
+    roots = [os.path.realpath(base) for base in bases if _repository(base)]
+    for base in bases:
+        real = os.path.realpath(os.path.join(base, operand))
+        if not any(real == root or real.startswith(root + os.sep) for root in roots):
+            return False
+    return bool(roots)
+
+
 def _git_allowed(args: list[str], bases: list[str]) -> bool:
     if args[:1] == ["--no-pager"]:
         args = args[1:]
     if not args or args[0] not in GIT:
         return False
     name = args[0]
+    if _heavy_pattern(args):
+        return False
     flags, values, long, equals, numeric = GIT[name]
+    attached = ATTACHED.get(name, "")
     operands: list[str] = []
     seen: set[str] = set()
     paths_only = False
@@ -347,26 +391,37 @@ def _git_allowed(args: list[str], bases: list[str]) -> bool:
         elif arg in long or (numeric and re.fullmatch(r"-[0-9]{1,9}", arg)):
             continue
         elif arg.startswith("--"):
-            if "=" not in arg or arg.split("=", 1)[0] not in equals:
+            option, separator, value = arg.partition("=")
+            if not separator or option not in equals:
                 return False
-        else:
-            for index, letter in enumerate(arg[1:], 1):
-                if letter in values:
-                    if not arg[index + 1 :] and next(rest, None) is None:
-                        return False
-                    seen.add(letter)
-                    break
-                if letter not in flags:
-                    return False
+            # %G makes git run gpg or ssh-keygen.
+            if option in ("--format", "--pretty") and re.search(r"%[-+ ]?G", value):
+                return False
+        elif arg[1] in attached and re.fullmatch(r"[0-9]*%?", arg[2:]):
+            continue
+        elif arg[1] in values:
+            # A value flag stands first in its word, so no other letter can claim it.
+            value = arg[2:] or next(rest, None)
+            if value is None or not re.fullmatch(values[arg[1]], value):
+                return False
+            seen.add(arg[1])
+        elif any(letter not in flags for letter in arg[1:]):
+            return False
     if name == "grep" and "e" not in seen:
         operands = operands[1:]
     for operand in operands:
-        # git expands its own globs and ":(magic)", which would name files unseen here.
-        if operand.startswith(":") or any(char in operand for char in "*?["):
+        # git expands globs, backslash escapes and ":(magic)" into files not spelled here.
+        if operand.startswith(":") or any(char in operand for char in "*?[\\"):
+            return False
+        # "rev^{/a:b}:path" and "a:x..b:y" hide which part is the path.
+        if operand.count(":") > 1 or (":" in operand and "{" in operand):
             return False
         if not _safe_path(operand, bases):
             return False
         if ":" in operand and not _safe_path(operand.split(":", 1)[1] or ".", bases):
+            return False
+        # Outside the repository "git diff" is --no-index and reads whole directories.
+        if name == "diff" and not _inside_repository(operand, bases):
             return False
     return True
 
@@ -378,7 +433,7 @@ def _allowed(words: list[str], bases: list[str]) -> bool:
         if directory not in ("/bin", "/usr/bin"):
             return False
     if name == "echo":
-        return len(args) <= 64 and not any(arg.startswith("-") or "\\" in arg for arg in args)
+        return len(args) <= 64 and not any(re.fullmatch(r"-[neE]+", a) or "\\" in a for a in args)
     if name == "git":
         return _git_allowed(args, bases)
     if name == "sed":
@@ -390,14 +445,19 @@ def _allowed(words: list[str], bases: list[str]) -> bool:
     elif name == "jq":
         files = _jq_files(args)
     elif name == "find":
-        files = _find_paths(args)
+        files = None if _heavy_pattern(args) else _find_paths(args)
     elif name in OPTIONS:
+        if name == "grep" and _heavy_pattern(args):
+            return False
         parsed = _split(args, name)
         if parsed is None:
             return False
         files, seen = parsed
         if name == "grep" and "e" not in seen:
             files = files[1:]
+        # BSD tail reads "+1f" as "follow", not as a file.
+        if name == "tail" and any(item.startswith("+") for item in files):
+            return False
         # uniq's second operand is an output file.
         if name == "uniq" and len(files) > 1:
             return False
@@ -435,7 +495,9 @@ def is_read_only_shell(code: str, cwd: object = None) -> bool:
                     return False
                 # Keep the old directories too: a failed cd leaves the next command there.
                 target = words[1]
-                bases += [target] if target.startswith("/") else [os.path.join(b, target) for b in bases]
+                moved = [target] if target.startswith("/") else [os.path.join(b, target) for b in bases]
+                # The shell's cd collapses ".." textually; the kernel follows the link first.
+                bases += moved + [os.path.normpath(path) for path in moved]
             # "cd repo && git log" would be "git -C", and a foreign repo's config can run programs.
             elif changes_directory and words[0].rpartition("/")[2] == "git":
                 return False
