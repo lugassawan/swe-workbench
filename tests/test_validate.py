@@ -3175,7 +3175,7 @@ _CANONICAL_INTERROGATION_PRELUDE = (
     "a ticket-context summary is prepended — and continue as in standard mode."
 )
 
-_E312_COMMANDS = ["capture", "design", "implement", "architect", "extend", "debug"]
+_E312_COMMANDS = ["capture", "design", "implement", "architect", "extend", "debug", "roadmap"]
 
 
 class TestInterrogationPreludeUniformity:
