@@ -105,7 +105,10 @@ ALLOWED = [
     "sed -n 5p a.py",
     "jq -r '.name' package.json",
     "jq '.env.PATH' settings.json",
-    "jq -c --arg n x '.[] | select(.n == $n)' data.json",
+    "jq -c '.[] | select(.n == \"x\") | .id' data.json",
+    "jq '.items | map(select(.size > 10 and .kind != null)) | length' data.json",
+    "jq -r '.a[0].b[\"c d\"]?, .scripts | keys' package.json",
+    "grep -E '(foo)+[0-9]{3}' a.py",
     "sort -rn a.txt | uniq -c",
     "sort -k 2 -t , a.csv",
     "uniq a.txt",
@@ -302,6 +305,25 @@ REFUSED = [
     "jq -n '\"x\" * 999999999'",
     "jq -n '.[500000000] = 1'",
     "jq -n '.[5e8] = 1'",
+    # jq: only the listed filters
+    "jq -n '1.e9'",
+    "jq -n --argjson n 500000000 '$n'",
+    "jq -n '.[1] + .[2]'",
+    "jq -n '[.,.]'",
+    "jq -n '{a: .}'",
+    "jq '..' a.json",
+    "jq 'tojson' a.json",
+    "jq 'map(., .)' a.json",
+    "jq 'map(select(.[]))' a.json",
+    "jq -n '.a |= 1'",
+    "jq -n '\"\\(.)\"'",
+    # regex shapes that are copied out, and huge widths
+    "grep -E '((((a+)+)+)+)' a.py",
+    "grep -E 'a++++++++' a.py",
+    "grep -E '(ab){200}' a.py",
+    "git log --grep='x\\(y\\)\\{9\\}'",
+    "grep -E '(a*)b\\1' a.py",
+    "git log '--format=%w(0,999999999,0)%s'",
 ]
 
 CREDENTIALS = [

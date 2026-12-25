@@ -292,13 +292,42 @@ def _split(args: list[str], name: str) -> tuple[list[str], set[str]] | None:
     return operands, seen
 
 
+# The jq filters that are approved. Anything else, including arithmetic, assignment,
+# constructors, variables and "..", has no token and prompts.
+JQ_TOKEN = re.compile(
+    r"""(?P<space>\s+)
+    |(?P<each>\.?\[\])
+    |(?P<open>(?:select|map)\()
+    |(?P<close>\))
+    |(?P<comma>,)
+    |\.?\[(?:-?[0-9]+|"[^"\\]*")\]
+    |\.[A-Za-z_][A-Za-z0-9_]*
+    |\.(?!\.)
+    |"[^"\\]*"
+    |[0-9]+(?:\.[0-9]+)?(?![.A-Za-z0-9_])
+    |==|!=|<=|>=|[<>|?]
+    |(?:keys|length|and|or|not|true|false|null)(?![A-Za-z0-9_])""",
+    re.VERBOSE,
+)
+
+
+def _simple_jq(program: str) -> bool:
+    """Inside select() and map() every filter yields at most one value, so nothing multiplies."""
+    depth = index = 0
+    while index < len(program):
+        token = JQ_TOKEN.match(program, index)
+        if token is None or (depth and token.lastgroup in ("each", "comma")):
+            return False
+        depth += {"open": 1, "close": -1}.get(token.lastgroup, 0)
+        index = token.end()
+    return depth == 0
+
+
 def _jq_files(args: list[str]) -> list[str] | None:
     index = 0
     while index < len(args) and args[index].startswith("-"):
         arg = args[index]
-        if arg in ("--arg", "--argjson"):
-            index += 3
-        elif arg == "--indent":
+        if arg == "--indent":
             index += 2
         elif arg in (
             "--raw-output", "--compact-output", "--slurp", "--sort-keys", "--tab",
@@ -307,18 +336,9 @@ def _jq_files(args: list[str]) -> list[str] | None:
             index += 1
         else:
             return None
-    if index >= len(args):
+    if index >= len(args) or not _simple_jq(args[index]):
         return None
-    program, files = args[index], args[index + 1 :]
-    # Multiplication and large indexes allocate without bound.
-    if "*" in program or re.search(r"[0-9]{4}|[0-9][eE][+-]?[0-9]", program) or _heavy_pattern(args):
-        return None
-    # ".env" is a field; a bare "env" or "$ENV" is the process environment. The generators
-    # can exhaust memory long before the timeout.
-    banned = r"env|import|include|modulemeta|range|repeat|recurse|combinations|limit|while|until|def"
-    # jq also reads "$ ENV" and "$#comment\nENV" as "$ENV".
-    if re.search(rf"(?<![A-Za-z0-9_.$])({banned})(?![A-Za-z0-9_])|\$(?:ENV|[\s#])", program):
-        return None
+    files = args[index + 1 :]
     if any(item.startswith("-") for item in files):
         return None
     return files
@@ -346,10 +366,11 @@ def _find_paths(args: list[str]) -> list[str] | None:
 
 
 def _heavy_pattern(args: list[str]) -> bool:
-    """Stacked or long counted repetitions, and huge field widths, can take gigabytes."""
+    """Regex engines copy repeated expressions, so stacked or grouped repetition can take gigabytes."""
     return any(
         len(re.findall(r"\{[0-9,]", arg)) > 1
-        or (len(arg) > 256 and re.search(r"\{[0-9,]", arg))
+        or len(re.findall(r"\)\\?\+", arg)) > 1
+        or re.search(r"\)\\?\{[0-9,]|[*+?}]\\?[+{]|\\[1-9]", arg)
         or re.search(r"%[-+ _0^#]*[0-9]{4,}", arg)
         for arg in args
     )
@@ -410,7 +431,8 @@ def _git_allowed(args: list[str], bases: list[str]) -> bool:
             if not separator or option not in equals:
                 return False
             # %G makes git run gpg or ssh-keygen.
-            if option in ("--format", "--pretty") and re.search(r"%[-+ ]?G", value):
+            # Padding and wrapping widths are allocated up front.
+            if option in ("--format", "--pretty") and re.search(r"%[-+ ]?G|\([^)]*[0-9]{4}", value):
                 return False
         elif arg[1] in attached and re.fullmatch(r"[0-9]*%?", arg[2:]):
             continue
