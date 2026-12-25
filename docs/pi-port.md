@@ -20,6 +20,10 @@ permission *for*. The opt-in `context_mode_permission.py` hook likewise handles
 Claude Code's `PermissionRequest` event and has no equivalent Pi prompt to grant;
 it is recorded as `"n/a"` in the hook inventory.
 
+`peer_isolation_guard.py` is `"n/a"` too: it keys on Claude Code's `agent_type`, which Pi tool
+calls do not carry. On Pi the peer reviewer is started with `--no-context-files` and told what to
+leave alone, with nothing enforcing it.
+
 Recorded as an explicit `"n/a"` row in `tests/test_pi_contract.py`'s `HOOK_PI_STATUS` inventory
 — as are `skill_usage_record.sh`/`skill_usage_flush.sh` (§4 records why their concept, runtime
 Skill invocation by a dispatched subagent, has no Pi counterpart either) and

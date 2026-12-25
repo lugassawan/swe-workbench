@@ -99,7 +99,7 @@ PI_SUBSTITUTE_ARGS_RE = re.compile(
 
 # The complete key vocabulary agents/*.md frontmatter uses today. A new key (e.g. a future
 # Phase 7 `pi:` override block) must be added here deliberately, not discovered by CI red.
-FRONTMATTER_KEYS = {"name", "description", "model", "effort", "tools", "skills"}
+FRONTMATTER_KEYS = {"name", "description", "model", "effort", "tools", "skills", "omitClaudeMd"}
 
 # Union of every agents/*.md `model:` value. Mirrors model-policy.ts's KNOWN_MODEL_TIERS — a new
 # tier value on disk not also added to that module's MODEL_POLICY would resolve to nothing
@@ -1763,6 +1763,7 @@ HOOK_PI_STATUS = {
     "secret_guard.py": "wired",
     "handoff_guard.py": "n/a",
     "context_mode_permission.py": "n/a",
+    "peer_isolation_guard.py": "n/a",
     "workflow_resume_hint.sh": "wired",
     "memory_hint.sh": "wired",
     "skill_autoload_hint.sh": "wired",
