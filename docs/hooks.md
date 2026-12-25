@@ -2,52 +2,61 @@
 
 ## Opt-in context-mode approval
 
-Claude Code users on macOS or Linux can opt in to a conservative plan-mode
-`PermissionRequest` hook for `mcp__plugin_context-mode_context-mode__ctx_execute`.
-It is disabled by default. Start Claude Code with:
+Claude Code users on macOS or Linux can opt in to a `PermissionRequest` hook that
+approves read-only context-mode calls in every permission mode. It is disabled by
+default. Start Claude Code with:
 
 ```sh
 SWE_WORKBENCH_CONTEXT_MODE_READONLY=1 claude
 ```
 
 To disable it, unset the variable and restart Claude Code. No settings are edited.
-The hook needs Python 3.8 or newer and an installed context-mode server. It only grants
-foreground shell requests in plan mode, with known input fields and syntax.
-Pi does not use this Claude Code permission hook.
+The hook needs Python 3.8 or newer and an installed context-mode server. Pi does
+not use this Claude Code permission hook.
+
+`ctx_search` and `ctx_stats` are always approved: context-mode declares them
+read-only. `ctx_doctor` is not, because it performs a repair write. `ctx_execute`
+is approved only for foreground `shell` code, with no `file` field, made of the
+commands below.
 
 ### Approved example
 
 ```sh
-/usr/bin/head -c 32 notes.txt
+git log --oneline -5 | head -c 400
 ```
 
-Only `/usr/bin/head -c N FILE` or `/usr/bin/head -cN FILE`, literal `echo`,
-and `cd` with one absolute path qualify. The byte count must be 1–65,536 with
-no leading zero; head takes exactly one printable ASCII filename of at most
-1,024 bytes. Filenames starting `-` or `+` must be written as `./-name` or
-`./+name`. Directory paths must also be printable ASCII and at most 1,024 bytes.
-Echo accepts at most 64 arguments, none beginning `-` or containing a backslash.
+| Command | What qualifies |
+| --- | --- |
+| `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `sort`, `uniq`, `cut` | A fixed list of flags, all before the first operand. No `grep -r` or `-f`, `tail -f`, `sort -o` or `-T`; `uniq` takes one file (a second is its output). |
+| `sed` | Only `sed -n 'N,Mp'` or `sed -n 'Np'`. |
+| `jq` | A fixed list of flags. No `env`, `$ENV`, `-f`, `-L`, `import`, `include`, `--rawfile` or `--slurpfile`. |
+| `find` | Name, type, size, depth and time tests. No `-exec`, `-delete`, `-ok` or `-fprint*`. |
+| `git` | `log`, `diff`, `show`, `status`, `grep`, `ls-files`, `blame`, `rev-parse` with listed flags. No `-c`, `-C`, `--output`, `--ext-diff`, `--textconv`, `--no-index` or `grep -O`, no pathspec globs or magic, and no `git` in a request that also uses `cd`. |
+| `cd`, `echo` | `cd` with one path; `echo` without options or backslashes. |
 
-At most eight commands may appear in a request. The hook sums the byte counts
-of all head commands and UTF-8 output sizes of all echo commands, including
-all branches and pipeline stages, and grants only if the total is at most
-65,536 bytes. This bounds ordinary stdout under the trusted-tool assumptions
-below; it is not a combined stdout/stderr, process-memory, or execution-time
-limit. Unsupported commands (including bare `head`, `grep`, `sed`, `tail`, and
-`ls`), options, globbing, redirects, substitutions, background commands, and
-uncertain syntax receive no grant. Another permission or hook can still authorize
-the call.
+Commands are named bare or under `/bin` or `/usr/bin`, at most eight per request,
+joined by `;`, newlines, `|`, `&&` or `||`. Redirects, substitutions, unquoted
+globs, variables, background runs and other languages prompt. So does anything
+not listed: a flag missing from the list costs a prompt, while one missing from a
+denylist would permit a write.
 
-**Security boundary:** enabling this feature permits reads of any file accessible
-to the process, including credentials, private files, and symlink targets outside
-the workspace. It is not a sandbox or confidentiality filter. It assumes the
-context-mode runtime, shell and startup configuration, inherited environment,
-Python, shell builtins, and exact system binaries are trusted. Context-mode may
-write its own temporary files or index output; reads may have filesystem effects.
-Stderr, shell startup behavior, process memory, and response serialization are
-not bounded by this hook. FIFOs, devices, and network filesystems can block or
-have side effects. Do not enable this when those risks, assumptions, or
-unrestricted file reads are unsafe.
+**Credential operands are refused**, after symlinks are resolved and including the
+path in `rev:path`: `.env*`, anything under `.ssh`, `.aws`, `.gnupg`, `.kube` or
+`.docker`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.usqlpass`,
+`.git-credentials`, `*.pem`, `gh/hosts.yml`, the `usql` config folders and
+`/proc`. Devices and FIFOs are refused too. `Read(...)` deny rules do not inspect
+paths inside `ctx_execute` code, so this list is the hook's own.
+
+**Security boundary:** this is not a sandbox or confidentiality filter. It checks
+only the operands you can see in the command. A search or diff can still print a
+secret that sits in a tracked or unlisted file, and any other file you can read,
+inside or outside the workspace, qualifies. Output size is not limited.
+`PATH`, local and global git config (which can name programs that `git diff`,
+`log`, `show` and `status` run), the shell and its startup files, the inherited
+environment, Python and the context-mode runtime are trusted. A relative path is
+checked against the session directory and the project root; a symlink in any
+other directory is not seen. Do not enable this where those assumptions do not
+hold.
 
 Rulings on `hooks/hooks.json` wiring and what its entries may carry. Recorded here so
 they don't have to be re-litigated. Sibling rulings live in the other topic docs (indexed in

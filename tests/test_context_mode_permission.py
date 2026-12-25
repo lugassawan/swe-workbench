@@ -82,100 +82,222 @@ def test_lexer_rejects_uncertain_syntax(code):
         hook.parse_commands(code)
 
 
+ALLOWED = [
+    "cd /tmp; /bin/ls -la",
+    "cd src && ls",
+    "echo hello world",
+    "cat README.md",
+    "cat -n a.py b.py",
+    "/bin/cat README.md",
+    "head -20 a.py",
+    "head -n 20 a.py",
+    "head -c 100 a.py",
+    "tail -n +5 a.py",
+    "tail -r a.py",
+    "ls -la src",
+    "wc -l a.py b.py",
+    "grep -n foo a.py",
+    "grep -iE 'a|b' a.py",
+    "grep -e foo -e bar a.py",
+    "grep -A 3 -B2 foo a.py",
+    "grep foo a.py | head -5 | wc -l",
+    "sed -n '1,20p' a.py",
+    "sed -n 5p a.py",
+    "jq -r '.name' package.json",
+    "jq '.env.PATH' settings.json",
+    "jq -c --arg n x '.[] | select(.n == $n)' data.json",
+    "sort -rn a.txt | uniq -c",
+    "sort -k 2 -t , a.csv",
+    "uniq a.txt",
+    "cut -d : -f 1,3 a.txt",
+    "find . -name '*.py' -type f",
+    "find src tests -maxdepth 2 -not -name '*.pyc' -print",
+    "git status --short",
+    "git log --oneline -20",
+    "git log -n 5 --format=%h main..HEAD",
+    "git diff --stat HEAD~1".replace("HEAD~1", "'HEAD~1'"),
+    "git diff --cached -- src/a.py",
+    "git show HEAD:src/a.py",
+    "git --no-pager log --graph --all",
+    "git grep -n 'def main' -- src",
+    "git ls-files",
+    "git blame -L 1,20 a.py",
+    "git rev-parse --show-toplevel",
+    "; ".join(["echo"] * 8),
+]
+
+REFUSED = [
+    # not on the list
+    "rm a.py",
+    "awk 1 a.py",
+    "tee out",
+    "xargs cat",
+    "env",
+    "/tmp/grep foo a.py",
+    "./cat a.py",
+    "; ".join(["echo"] * 9),
+    # unknown or writing flags
+    "cat --weird a.py",
+    "ls --help",
+    "tail -f a.log",
+    "tail -F a.log",
+    "wc --files0-from=list",
+    "echo -n hello",
+    "echo 'literal\\backslash'",
+    # grep that reads files nobody named
+    "grep -r foo .",
+    "grep -R foo .",
+    "grep -nr foo .",
+    "grep -d recurse foo .",
+    "grep -f patterns a.py",
+    "grep --recursive foo .",
+    # options after an operand parse differently on BSD and GNU
+    "grep foo -e .env",
+    "cat a.py -n",
+    "sed -n 1p -i a.py",
+    # sed
+    "sed -i s/a/b/ a.py",
+    "sed s/a/b/ a.py",
+    "sed -n '1p;w out' a.py",
+    "sed -n 's/a/b/w out' a.py",
+    "sed -n -i 1p a.py",
+    "sed -n 1p -e 1d a.py",
+    "sed -n \u0661p a.py",
+    # sort, uniq
+    "sort -o out a.txt",
+    "sort -oout a.txt",
+    "sort --output=out a.txt",
+    "sort -T /tmp a.txt",
+    "sort --compress-program=sh a.txt",
+    "uniq in.txt out.txt",
+    # find
+    "find . -delete",
+    "find . -exec rm x ';'",
+    "find . -execdir rm x ';'",
+    "find . -ok rm x ';'",
+    "find . -fprint out",
+    "find . -fprintf out x",
+    "find . -fls out",
+    "find . -name",
+    # jq
+    "jq -n env",
+    "jq -n 'env.HOME'",
+    "jq -n '$ENV'",
+    "jq -n '{a: env}'",
+    "jq -n '\"\\(env)\"'",
+    "jq -f prog.jq a.json",
+    "jq -L lib . a.json",
+    "jq 'import \"a\" as a; .' a.json",
+    "jq 'include \"a\"; .' a.json",
+    "jq --rawfile k .env -n '$k'",
+    "jq --slurpfile k secrets.json -n '$k'",
+    # git
+    "git -c core.pager=sh log",
+    "git -C /tmp log",
+    "git --git-dir=x log",
+    "git log --output=out",
+    "git diff --output out",
+    "git diff --ext-diff",
+    "git show --textconv HEAD:a",
+    "git diff --no-index a b",
+    "git grep -O foo",
+    "git grep -Ovim foo",
+    "git grep --open-files-in-pager foo",
+    "git grep --no-index foo",
+    "git grep --untracked foo",
+    "git blame --contents x a.py",
+    "git push",
+    "git commit -m x",
+    "git checkout main",
+    "git branch -D x",
+    "git config user.name x",
+    "git",
+    "cd /tmp/other && git status",
+    "git diff -- '*.env'",
+    "git show ':(top).env'",
+    # shell features
+    "cat a.py > out",
+    "cat < a.py",
+    "cat a.py 2>/dev/null",
+    "cat $(echo x)",
+    "cat a.py &",
+    "cat *.py",
+    "cat =python",
+    # devices and process memory
+    "cat /dev/zero",
+    "head -c 5 /dev/random",
+    "cat /proc/self/environ",
+]
+
+CREDENTIALS = [
+    ".env",
+    ".env.local",
+    ".ENV",
+    "config/.env.production",
+    "/home/u/.ssh/id_rsa",
+    "/home/u/.ssh/config",
+    "/home/u/.aws/credentials",
+    "/home/u/.gnupg/secring.gpg",
+    "/home/u/.kube/config",
+    "/home/u/.docker/config.json",
+    "/home/u/.netrc",
+    "/home/u/.npmrc",
+    "/home/u/.pypirc",
+    "/home/u/.config/gh/hosts.yml",
+    "/home/u/.pgpass",
+    "/home/u/.usqlpass",
+    "/home/u/.config/usql/config.yaml",
+    "/home/u/Library/Application Support/usql/config.yaml",
+    "/home/u/.git-credentials",
+    "certs/server.pem",
+]
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize("code", ALLOWED)
+def test_policy_allows(code, project):
+    assert hook.is_read_only_shell(code, str(project))
+
+
+@pytest.mark.parametrize("code", REFUSED)
+def test_policy_refuses(code, project):
+    assert not hook.is_read_only_shell(code, str(project))
+
+
+@pytest.mark.parametrize("path", CREDENTIALS)
 @pytest.mark.parametrize(
-    ("code", "expected"),
-    [
-        ("/usr/bin/grep -rn foo src | /usr/bin/head -20", False),
-        ("/usr/bin/sed -n '5p' notes.txt", False),
-        ("cd /tmp; /bin/ls -la", False),
-        ("grep -rn foo src", False),
-        ("/tmp/grep foo src", False),
-        ("/usr/bin/sed -n '1p;w out' file", False),
-        ("/usr/bin/sed -n 1p *", False),
-        ("/bin/ls && rm file", False),
-        ("/usr/bin/grep foo file > out", False),
-        ("/usr/bin/grep --filter=command foo file", False),
-        ("echo $(id)", False),
-        ("/usr/bin/grep -Eiv 'a|b' ./-file", False),
-        ("/usr/bin/grep -- foo file", False),
-        ("/usr/bin/grep foo -file", False),
-        ("/usr/bin/grep -e foo file", False),
-        ("/usr/bin/grep -f file foo", False),
-        ("/usr/bin/grep", False),
-        ("/usr/bin/sed -n 1,20p file", False),
-        ("/usr/bin/sed -n ١p file", False),
-        ("/usr/bin/sed -n 1p -i file", False),
-        ("/usr/bin/head -n 5 file", False),
-        ("/usr/bin/tail -c20 file", False),
-        ("/usr/bin/tail -f file", False),
-        ("/usr/bin/head -n +5 file", False),
-        ("/usr/bin/head -n file", False),
-        ("/usr/bin/cut -c 1-3,5- file", False),
-        ("/usr/bin/cut -f1,2 -d ':' -s file", False),
-        ("/usr/bin/cut -c 0 file", False),
-        ("/usr/bin/cut -c 1 -d : file", False),
-        ("/usr/bin/cut -f1 -d ab file", False),
-        ("/usr/bin/wc -clw file", False),
-        ("/usr/bin/wc --files0-from=x", False),
-        ("/bin/ls -aAlhdF ./-file", False),
-        ("/usr/bin/ls --help", False),
-        ("cd relative", False),
-        ("cd /tmp /var", False),
-        ("echo hello world", True),
-        ("echo -n hello", False),
-        ("echo 'literal\\backslash'", False),
-        ("/usr/bin/grep '$HOME' file", False),
-        ("/usr/bin/grep 'a\\b' file", False),
-        ("/bin/ls; /bin/ls > file", False),
-        ("/bin/ls && /usr/bin/tail -f file", False),
-        ("/usr/bin/tail +1f file", False),
-        ("/usr/bin/head /dev/zero", False),
-        ("/usr/bin/head -c 65537 /dev/zero", False),
-        ("/usr/bin/head -c 65536 /dev/zero", True),
-        ("/usr/bin/head -c1 file", True),
-        ("/usr/bin/head -c0 file", False),
-        ("/usr/bin/head -c01 file", False),
-        ("/usr/bin/head -c+1 file", False),
-        ("/usr/bin/head -c١ file", False),
-        ("/usr/bin/head -c 2 -", False),
-        ("/usr/bin/head -c 2 +file", False),
-        ("/usr/bin/head -c 2 ./+file", True),
-        ("/usr/bin/head -c 2 file other", False),
-        ("/usr/bin/head -c 2", False),
-        ("/usr/bin/head -c 32768 a; /usr/bin/head -c 32768 b", True),
-        ("/usr/bin/head -c 65536 a || echo x", False),
-        ("; ".join(["echo"] * 8), True),
-        ("; ".join(["echo"] * 9), False),
-        ("echo " + " ".join(["x"] * 65), False),
-        ("/usr/bin/head -c 1 " + "a" * 1025, False),
-        ("cd /" + "a" * 1024, False),
-    ],
+    "template",
+    ["cat '{}'", "grep x '{}'", "head -1 '{}'", "jq . '{}'", "git show 'HEAD:{}'", "find '{}'"],
 )
-def test_policy(code, expected):
-    assert hook.is_read_only_shell(code) is expected
+def test_policy_refuses_credential_operands(template, path, project):
+    assert not hook.is_read_only_shell(template.format(path), str(project))
 
 
-def test_stdout_budget_counts_utf8_bytes_and_all_branches():
-    assert hook.is_read_only_shell("/usr/bin/head -c 65530 file; echo é")
-    assert not hook.is_read_only_shell("/usr/bin/head -c 65534 file || echo é")
-    assert not hook.is_read_only_shell("/usr/bin/head -c 65536 file | echo")
+def test_grep_pattern_that_looks_like_a_secret_name_is_not_a_path(project):
+    assert hook.is_read_only_shell("grep .env README.md", str(project))
 
 
-def test_system_head_obeys_byte_limit_with_binary_and_symlink(tmp_path):
-    data = tmp_path / "data"
-    data.write_bytes((b"\xff" * 70000) + b"\n")
-    link = tmp_path / "link"
-    link.symlink_to(data)
-    for option in (["-c", "65536"], ["-c65536"]):
-        result = subprocess.run(
-            ["/usr/bin/head", *option, str(link)],
-            capture_output=True,
-            timeout=5,
-            check=True,
-            env=dict(_CLEAN_ENV),
-        )
-        assert len(result.stdout) == 65536
-        assert result.stdout == b"\xff" * 65536
+def test_symlink_to_a_credential_is_refused_from_any_candidate_directory(project, tmp_path_factory):
+    (project / ".env").write_text("K=v\n")
+    (project / "notes").symlink_to(project / ".env")
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    assert not hook.is_read_only_shell("cat notes", str(project))
+    # context-mode runs in the project root even when the session cwd moved.
+    assert not hook.is_read_only_shell("cat notes", str(elsewhere))
+    (elsewhere / "inner").symlink_to(project / ".env")
+    assert not hook.is_read_only_shell(f"cd {elsewhere}; cat inner", str(project))
+
+
+def test_relative_operand_without_any_known_directory_is_refused(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    assert not hook.is_read_only_shell("cat a.py", None)
+    assert hook.is_read_only_shell("echo hi", None)
 
 
 def test_import_annotations_are_postponed_for_python38():
@@ -191,6 +313,7 @@ def request():
     return {
         "hook_event_name": "PermissionRequest",
         "permission_mode": "plan",
+        "cwd": str(HOOK_PATH.parent.parent),
         "tool_name": TOOL,
         "tool_input": {"language": "shell", "code": "echo safe"},
     }
@@ -230,7 +353,6 @@ def test_opt_in_hook(enabled, expected):
     "updates",
     [
         {"hook_event_name": "PreToolUse"},
-        {"permission_mode": "default"},
         {"tool_name": "Bash"},
         {"tool_input": []},
         {"tool_input": None},
@@ -310,21 +432,28 @@ def test_hook_rejects_ambiguous_otherwise_valid_json(old, new):
     assert run_hook(payload) == ""
 
 
-@pytest.mark.parametrize(
-    ("code", "allowed"),
-    [
-        ("/usr/bin/head -c 65536 /dev/zero", True),
-        ("/usr/bin/head /dev/zero", False),
-        ("/usr/bin/tail +1f file", False),
-        ("echo 'a\nb'", False),
-        ("echo 'a\tb'", False),
-        ("/usr/bin/head -c 65536 file; echo x", False),
-    ],
-)
-def test_hook_enforces_output_budget(code, allowed):
+@pytest.mark.parametrize("mode", ["plan", "default", "acceptEdits", "auto", "dontAsk", None])
+def test_every_permission_mode_is_eligible(mode):
     data = request()
-    data["tool_input"]["code"] = code
-    assert run_hook(encode(data)) == (ALLOW if allowed else "")
+    data["permission_mode"] = mode
+    assert run_hook(encode(data)) == ALLOW
+
+
+@pytest.mark.parametrize("tool", ["ctx_search", "ctx_stats"])
+def test_read_only_context_mode_tools_are_allowed(tool):
+    data = request()
+    data["tool_name"] = f"mcp__plugin_context-mode_context-mode__{tool}"
+    data["tool_input"] = {"queries": ["x"]} if tool == "ctx_search" else {}
+    assert run_hook(encode(data)) == ALLOW
+    assert run_hook(encode(data), enabled=None) == ""
+
+
+@pytest.mark.parametrize("tool", ["ctx_doctor", "ctx_purge", "ctx_index", "ctx_batch", "ctx_upgrade"])
+def test_other_context_mode_tools_are_never_allowed(tool):
+    data = request()
+    data["tool_name"] = f"mcp__plugin_context-mode_context-mode__{tool}"
+    data["tool_input"] = {}
+    assert run_hook(encode(data)) == ""
 
 
 def test_request_code_size_boundaries():
@@ -342,8 +471,6 @@ def test_hook_does_not_probe_path(tmp_path):
     fake.chmod(0o755)
     data = request()
     data["tool_input"]["code"] = "head -c 1 file"
-    assert run_hook(encode(data), env_extra={"PATH": str(tmp_path)}) == ""
-    data["tool_input"]["code"] = "/usr/bin/head -c 1 file"
     assert run_hook(encode(data), env_extra={"PATH": str(tmp_path)}) == ALLOW
     assert not marker.exists()
 
@@ -352,9 +479,9 @@ def test_documented_example_matches_policy():
     root = HOOK_PATH.parent.parent
     docs = (root / "docs" / "hooks.md").read_text()
     tests_docs = (root / "tests" / "README.md").read_text()
-    example = "/usr/bin/head -c 32 notes.txt"
+    example = "git log --oneline -5 | head -c 400"
     assert f"### Approved example\n\n```sh\n{example}\n```" in docs
-    assert hook.is_read_only_shell(example)
+    assert hook.is_read_only_shell(example, str(root))
     assert OPT_IN in docs
     assert (
         "python3 -m pytest tests/test_context_mode_permission.py tests/test_hooks_json_wiring.py tests/test_validate.py -q"
@@ -368,7 +495,7 @@ def test_hook_unsupported_platform_and_exception(monkeypatch, capsys):
     assert hook.main() == 0
     assert capsys.readouterr().out == ""
     monkeypatch.setattr(hook.sys, "platform", "linux")
-    monkeypatch.setattr(hook, "is_read_only_shell", lambda code: 1 / 0)
+    monkeypatch.setattr(hook, "is_read_only_shell", lambda code, cwd: 1 / 0)
     monkeypatch.setattr(
         hook.sys,
         "stdin",
