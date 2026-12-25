@@ -297,6 +297,11 @@ REFUSED = [
     "jq -n '[limit(1000000000; 0)]'",
     "jq -n '[[0,1]|combinations(40)]'",
     "jq -n '$#ENV'",
+    "git diff HEAD:certs/server.pem..abc1234",
+    "git diff HEAD:id_rsa..abc1234",
+    "jq -n '\"x\" * 999999999'",
+    "jq -n '.[500000000] = 1'",
+    "jq -n '.[5e8] = 1'",
 ]
 
 CREDENTIALS = [
@@ -385,6 +390,14 @@ def test_git_diff_ignores_a_directory_that_only_looks_like_a_repository(tmp_path
     (tmp_path / ".git").mkdir()
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     assert not hook.is_read_only_shell("git diff a b", str(tmp_path))
+
+
+def test_git_diff_does_not_borrow_another_candidate_repository(project, tmp_path_factory):
+    other = tmp_path_factory.mktemp("other")
+    (other / ".git").mkdir()
+    (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    # context-mode may run in the project root, where this path is outside the repository.
+    assert not hook.is_read_only_shell(f"git diff {other}/a {other}/b", str(other))
 
 
 def test_cd_follows_the_shell_through_a_symlinked_parent(project):

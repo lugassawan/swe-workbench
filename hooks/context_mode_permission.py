@@ -310,6 +310,9 @@ def _jq_files(args: list[str]) -> list[str] | None:
     if index >= len(args):
         return None
     program, files = args[index], args[index + 1 :]
+    # Multiplication and large indexes allocate without bound.
+    if "*" in program or re.search(r"[0-9]{4}|[0-9][eE][+-]?[0-9]", program) or _heavy_pattern(args):
+        return None
     # ".env" is a field; a bare "env" or "$ENV" is the process environment. The generators
     # can exhaust memory long before the timeout.
     banned = r"env|import|include|modulemeta|range|repeat|recurse|combinations|limit|while|until|def"
@@ -357,16 +360,28 @@ def _repository(base: str) -> bool:
     return os.path.isfile(marker) or os.path.isfile(os.path.join(marker, "HEAD"))
 
 
+def _enclosing_repository(directory: str) -> str | None:
+    current = os.path.realpath(directory)
+    while not _repository(current):
+        if os.path.dirname(current) == current:
+            return None
+        current = os.path.dirname(current)
+    return current
+
+
 def _inside_repository(operand: str, bases: list[str]) -> bool:
     # git collapses ".." textually, so realpath cannot say where it will decide the path is.
-    if ".." in operand.split("/"):
+    if operand.startswith("/") or ".." in operand.split("/"):
         return False
-    roots = [os.path.realpath(base) for base in bases if _repository(base)]
+    # Each place the command may run must keep the operand in its own repository.
     for base in bases:
-        real = os.path.realpath(os.path.join(base, operand))
-        if not any(real == root or real.startswith(root + os.sep) for root in roots):
+        root = _enclosing_repository(base)
+        if root is None:
             return False
-    return bool(roots)
+        real = os.path.realpath(os.path.join(base, operand))
+        if real != root and not real.startswith(root + os.sep):
+            return False
+    return bool(bases)
 
 
 def _git_allowed(args: list[str], bases: list[str]) -> bool:
@@ -414,7 +429,7 @@ def _git_allowed(args: list[str], bases: list[str]) -> bool:
         if operand.startswith(":") or any(char in operand for char in "*?[\\"):
             return False
         # "rev^{/a:b}:path" and "a:x..b:y" hide which part is the path.
-        if operand.count(":") > 1 or (":" in operand and "{" in operand):
+        if operand.count(":") > 1 or (":" in operand and ("{" in operand or ".." in operand)):
             return False
         if not _safe_path(operand, bases):
             return False
