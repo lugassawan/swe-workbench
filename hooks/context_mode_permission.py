@@ -125,7 +125,9 @@ def parse_commands(code: str) -> list[list[str]]:
     return commands
 
 
-NUMBER = r"[+-]?[0-9]{1,9}"
+# Six digits: BSD tail, grep and cut allocate for the number before reading anything.
+NUMBER = r"[+-]?[0-9]{1,6}"
+RANGES = r"(?![0-9,-]*[0-9]{7})[0-9,-]+"
 ANY = r"(?s).*"
 
 # name -> (short flags, short flags taking a value, exact long flags, accepts -N)
@@ -149,7 +151,7 @@ OPTIONS = {
     ),
     "sort": ("MRVbcdfghimnrsuz", {"k": r"[0-9A-Za-z.,]+", "t": r"."}, (), False),
     "uniq": ("cdiu", {"f": NUMBER, "s": NUMBER}, (), False),
-    "cut": ("ns", {"b": r"[0-9,-]+", "c": r"[0-9,-]+", "f": r"[0-9,-]+", "d": r"."}, (), False),
+    "cut": ("ns", {"b": RANGES, "c": RANGES, "f": RANGES, "d": r"."}, (), False),
 }
 
 _DIFF = {
@@ -275,7 +277,7 @@ def _split(args: list[str], name: str) -> tuple[list[str], set[str]] | None:
             return None
         if arg == "--":
             options = False
-        elif arg in long or (numeric and re.fullmatch(r"-[0-9]{1,9}", arg)):
+        elif arg in long or (numeric and re.fullmatch(r"-[0-9]{1,6}", arg)):
             continue
         elif arg.startswith("--"):
             return None
@@ -292,8 +294,12 @@ def _split(args: list[str], name: str) -> tuple[list[str], set[str]] | None:
     return operands, seen
 
 
+# Engines grow with each repetition operator, and each jq comma can double the output.
+REPETITIONS = 20
+JQ_COMMAS = 4
+
 # The jq filters that are approved. Anything else, including arithmetic, assignment,
-# constructors, variables and "..", has no token and prompts.
+# object constructors, variables and "..", has no token and prompts.
 JQ_TOKEN = re.compile(
     r"""(?P<space>\s+)
     |(?P<each>\.?\[\])
@@ -367,6 +373,10 @@ def _find_paths(args: list[str]) -> list[str] | None:
 
 def _heavy_pattern(args: list[str]) -> bool:
     """Regex engines copy repeated expressions, so stacked or grouped repetition can take gigabytes."""
+    if sum(len(re.findall(r"[*+?{]", arg)) for arg in args) > REPETITIONS:
+        return True
+    if any(int(bound) > 255 for arg in args for pair in re.findall(r"\{([0-9]+),?([0-9]*)", arg) for bound in pair if bound):
+        return True
     return any(
         len(re.findall(r"\{[0-9,]", arg)) > 1
         or len(re.findall(r"\)\\?\+", arg)) > 1
@@ -523,6 +533,9 @@ def is_read_only_shell(code: str, cwd: object = None) -> bool:
     try:
         commands = parse_commands(code)
         if len(commands) > COMMAND_LIMIT:
+            return False
+        # Counted across the pipeline, since one jq can feed the next.
+        if sum(w.count(",") for words in commands if words[0].rpartition("/")[2] == "jq" for w in words) > JQ_COMMAS:
             return False
         bases = _project_dirs(cwd)
         changes_directory = any(command[0] == "cd" for command in commands)

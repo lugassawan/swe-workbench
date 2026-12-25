@@ -29,7 +29,7 @@ git log --oneline -5 | head -c 400
 | --- | --- |
 | `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `sort`, `uniq`, `cut` | A fixed list of flags, all before the first operand. No `grep -r` or `-f`, `tail -f`, `sort -o` or `-T`; `uniq` takes one file (a second is its output). |
 | `sed` | Only `sed -n 'N,Mp'` or `sed -n 'Np'`. |
-| `jq` | A fixed list of flags and a small filter grammar: paths, `.[]`, `\|`, `,`, `select`, `map`, `keys`, `length`, comparisons, `and`, `or`, `not` and literals. No `.[]` or `,` inside `select` or `map`. |
+| `jq` | A fixed list of flags and a small filter grammar: paths, `.[]`, `\|`, `,`, `select`, `map`, `keys`, `length`, comparisons, `and`, `or`, `not` and literals. No `.[]` or `,` inside `select` or `map`, and at most four commas across a command. |
 | `find` | Name, type, size, depth and time tests. No `-exec`, `-delete`, `-ok` or `-fprint*`. |
 | `git` | `log`, `diff`, `show`, `status`, `grep`, `ls-files`, `blame`, `rev-parse` with listed flags. No global `-c` or `-C`, no `--output`, `--ext-diff`, `--textconv`, `--no-index`, `grep -O` or `%G` formats, no pathspec globs, escapes or magic, `diff` operands only inside the repository, and no `git` in a request that also uses `cd`. |
 | `cd`, `echo` | `cd` with one path; `echo` without options or backslashes. |
@@ -37,8 +37,9 @@ git log --oneline -5 | head -c 400
 Commands are named bare or under `/bin` or `/usr/bin`, at most eight per request,
 joined by `;`, newlines, `|`, `&&` or `||`. Redirects, substitutions, unquoted
 globs, braces, parentheses, variables, comments, blank lines, a word starting
-`~` or `=`, `$` or backslash in double quotes, stacked or grouped repetitions and
-backreferences in a `grep`, `git` or `find` pattern, background runs and other languages prompt. So does anything
+`~` or `=`, `$` or backslash in double quotes, stacked, grouped, large or very many
+repetitions and backreferences in a `grep`, `git` or `find` pattern, numbers over six digits to
+`head`, `tail`, `grep` or `cut`, background runs and other languages prompt. So does anything
 not listed: a flag missing from the list costs a prompt, while one missing from a
 denylist would permit a write.
 

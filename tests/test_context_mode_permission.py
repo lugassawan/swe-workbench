@@ -109,6 +109,8 @@ ALLOWED = [
     "jq '.items | map(select(.size > 10 and .kind != null)) | length' data.json",
     "jq -r '.a[0].b[\"c d\"]?, .scripts | keys' package.json",
     "grep -E '(foo)+[0-9]{3}' a.py",
+    "tail -n 100 a.py | grep -C 3 'x.*y'",
+    "jq '.a, .b, .c' data.json",
     "sort -rn a.txt | uniq -c",
     "sort -k 2 -t , a.csv",
     "uniq a.txt",
@@ -324,6 +326,19 @@ REFUSED = [
     "git log --grep='x\\(y\\)\\{9\\}'",
     "grep -E '(a*)b\\1' a.py",
     "git log '--format=%w(0,999999999,0)%s'",
+    # numbers that make BSD tools allocate up front
+    "echo a | cut -c 1-9000000000",
+    "echo a | tail -n 99999999",
+    "tail -999999999",
+    "echo a | grep -C 99999999 a",
+    "grep -999999999 a a.py",
+    # many repetitions, and large bounds
+    "grep '" + "a*" * 30 + "' a.py",
+    "git grep -E '" + "a?" * 30 + "' a.py",
+    "grep -E 'a{0,32767}' a.py",
+    # commas multiply what a later stage collects
+    "jq -n '1|.,.|.,.|.,.|.,.|.,.'",
+    "jq -n '1|.,.,.,.' | jq '.,.,.' | jq -s length",
 ]
 
 CREDENTIALS = [
