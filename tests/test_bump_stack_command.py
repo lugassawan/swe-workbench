@@ -123,7 +123,7 @@ def test_stack_mode_names_supported_repository_markers():
 def test_workflow_grill_lists_bump_stack():
     text = GRILL_SKILL.read_text(encoding="utf-8")
     assert "/swe-workbench:bump-stack" in text
-    assert "eight interactive commands" in text
+    assert "nine interactive commands" in text
 
 
 def test_pi_plan_mode_docs_list_bump_stack():
