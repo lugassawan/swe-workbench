@@ -160,7 +160,7 @@ SKILL_IDS = {
 # right after their frontmatter; this list is the single inventory the two-direction ratchet pins.
 PHASE_ARMED_COMMANDS = [
     "architect", "audit-codebase", "bump-stack", "capture", "debug", "design", "document",
-    "extend", "hotfix", "implement", "migrate", "refactor",
+    "extend", "hotfix", "implement", "migrate", "refactor", "roadmap",
 ]
 PHASE_MARKER = "<!-- swb-phase: plan -->"
 
