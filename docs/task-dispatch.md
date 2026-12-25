@@ -107,7 +107,7 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   and toward the shallower ones for `sonnet` — including a deliberate `sonnet.max -> high` cap
   rather than a plain clamp, so `opus` stays strictly deeper than `sonnet` even under the Full
   dispatch profile's forced portable `max` (`pi/extensions/dispatch-profile.ts`). Z.AI's `haiku`
-  tier is a distinct model (`glm-5.3-highspeed`) free of that depth-separation constraint, so it
+  tier is a distinct model (`glm-5.3-flash`) free of that depth-separation constraint, so it
   emits the nearest real rung like every other provider below. See `docs/cost-tiers.md`'s "On the
   Pi Coding Agent" section for the full matrix and the Z.AI real-rung bias note (verified, not
   reimplemented, against the bundled SDK's own `getSupportedThinkingLevels`/`clampThinkingLevel`
@@ -117,7 +117,7 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   Antigravity logins upstream in 0.71.0 — no `google-antigravity` on supported pins;
   `google-vertex` out of scope until a real Vertex-parent dispatch). Ids: newest numeric id in
   the repo pin (kept aligned with the runtime host), never `-latest`. The package's current peer
-  floor is `>=1.7.0 <2` (`package.json`'s `peerDependencies`) — the pin this file group's catalog
+  floor is `>=1.11.0 <2` (`package.json`'s `peerDependencies`) — the pin this file group's catalog
   ratchet goldens (below) were captured against; an earlier `>=0.86.1` floor was separately
   load-bearing for enabling `gemini-3.8-flash` while that id was still unreleased upstream.
   Distinct model per tier → tables emit the nearest *real* rung, ≡ the SDK clamp's resolution;
@@ -202,11 +202,11 @@ default path, its argv and its tool schema as they were. The polarity is the opp
 
 ### Enabling it
 
-The engine needs Node 22.19 or newer and exactly `@earendil-works/pi-durable@1.7.0`, resolvable
+The engine needs Node 22.19 or newer and exactly `@earendil-works/pi-durable@1.11.0`, resolvable
 from the installed package. For a package installed under the default agent directory:
 
 ```
-npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0
+npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.11.0
 ```
 
 Do not run `npm install` inside the package itself. It is a devDependency there, so `--omit=dev`
@@ -290,7 +290,7 @@ with the rest of the transcript.
 
 - Automated tests with pi-ai's faux provider, including a `SIGKILL` of the parent followed by a
   resume.
-- A real Pi 1.7.0 host with a scripted model, against a packaged install: foreground, the guard
+- A real Pi 1.7.0 host (not repeated on later pins) with a scripted model, against a packaged install: foreground, the guard
   block inside a child, background and its notice, abort during a parallel fan-out, `kill -9`
   followed by `--continue`, the `/swe-workbench-tasks` command and the headless refusal.
 - A real provider (`anthropic/claude-haiku-5-5`): foreground, background, and `kill -9` then resume.
