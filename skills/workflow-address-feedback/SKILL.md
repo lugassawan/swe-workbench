@@ -27,6 +27,9 @@ This skill orchestrates:
 - `swe-workbench:workflow-commit-and-pr` — invoked after all ADDRESSED fixes are applied to commit and push.
 
 ## Phase flow
+
+`TRIAGE_MODE=human|auto` is an input, `human` by default. `auto` is set only by the peer review loop, never by a command flag: before Phase 3, read `reference/auto-triage.md` and follow it.
+
 ### Phase 1 — Pre-flight + fetch
 ```bash
 command -v swe-workbench-address-feedback-fetch >/dev/null 2>&1 || {

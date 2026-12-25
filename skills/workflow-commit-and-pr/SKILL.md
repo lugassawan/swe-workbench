@@ -217,6 +217,8 @@ Seed `## Test Plan` with type-tailored bullets BEFORE `gh pr create --body-file 
 
 ## Post-create CTA
 
+Skip this when `swe-workbench:workflow-development` Phase 5 is driving: its peer review loop reviews the PR.
+
 After `gh pr create` succeeds and prints the PR URL, append:
 
 > "Want me to run `/swe-workbench:review` on this PR? Reply `yes` to proceed."

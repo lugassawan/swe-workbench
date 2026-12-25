@@ -87,7 +87,8 @@ skill. Saved tool output under `projects/<project>/<session>/tool-results/` stay
 
 This prevents bias and is not a security boundary: Bash matching only catches the usual
 spellings. Pi has no equivalent hook, so there the peer is only started without project
-instructions and told what to leave alone.
+instructions (`--no-context-files`; durable background tasks load none) and told what to leave
+alone.
 
 ## Prepared cleanup capability
 
