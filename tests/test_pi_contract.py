@@ -2156,7 +2156,7 @@ _TICKET_DEFAULT_MATRIX = {
     "zai": {
         "opus": ("glm-5.3", "max"),
         "sonnet": ("glm-5.3", "high"),
-        "haiku": ("glm-5.3-highspeed", "high"),
+        "haiku": ("glm-5.3-flash", "high"),
     },
     "google": {
         "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),
@@ -2191,14 +2191,14 @@ def test_default_tier_effort_reproduces_ticket_matrix(model_policy_dump):
 def test_zai_thinking_tables_use_real_rungs_and_keep_opus_strictly_deeper(model_policy_dump):
     """Full-table pin for all three zai cells, not just the two ticket-pinned default-effort
     points test_default_tier_effort_reproduces_ticket_matrix already covers. The pinned catalog's
-    glm-5.3 (and glm-5.3-highspeed) only support real `low`/`high`/`max` thinking rungs — no
+    glm-5.3 (and glm-5.3-flash) only support real `low`/`high`/`max` thinking rungs — no
     `medium`/`xhigh` — so every table value must stay within that set (unlike anthropic/codex/
     google, which emit a clamp-equivalent value for every nominal effort, zai's tables are
     deliberately biased so one shared model, glm-5.3, can serve both the opus and sonnet tier at
     different real depths). opus's table is biased toward the deeper real rungs; sonnet's stays
     at the shallower ones, including a deliberate `max -> high` cap (not `max`) so opus remains
     strictly deeper than sonnet even under the Full dispatch profile's forced portable `max` —
-    haiku is a distinct model (glm-5.3-highspeed) so it is free to use the full real ladder."""
+    haiku is a distinct model (glm-5.3-flash) so it is free to use the full real ladder."""
     real_rungs = {"low": 0, "high": 1, "max": 2}
     opus = model_policy_dump["policy"]["zai"]["opus"]["thinking"]
     sonnet = model_policy_dump["policy"]["zai"]["sonnet"]["thinking"]

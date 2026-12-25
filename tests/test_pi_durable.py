@@ -180,7 +180,7 @@ try { store.sessionStorageKey(""); out.emptyKey = "accepted"; } catch { out.empt
 const sessionFile = join(config.agentDir, "session.jsonl");
 writeFileSync(sessionFile, "{}");
 const open = (key, extra = {}) =>
-  store.openStore(rootDir, key, { sessionFile, piDurableVersion: "1.7.0", ...extra });
+  store.openStore(rootDir, key, { sessionFile, piDurableVersion: "1.11.0", ...extra });
 
 const first = open("live");
 out.dirMode = statSync(first.directory).mode & 0o777;
@@ -247,10 +247,10 @@ mkdirSync(dirs.oldNoMeta);
 const past = new Date(Date.now() - 2 * 86400000);
 utimesSync(dirs.oldNoMeta, past, past);
 
-store.sweepOrphans(rootDir, { piDurableVersion: "1.7.0", currentKey: "current" });
+store.sweepOrphans(rootDir, { piDurableVersion: "1.11.0", currentKey: "current" });
 out.survivors = Object.fromEntries(Object.entries(dirs).map(([name, dir]) => [name, existsSync(dir)]));
 busy.release();
-store.sweepOrphans(join(config.agentDir, "does-not-exist"), { piDurableVersion: "1.7.0" });
+store.sweepOrphans(join(config.agentDir, "does-not-exist"), { piDurableVersion: "1.11.0" });
 out.sweptMissingRoot = true;
 console.log(JSON.stringify(out));
 """
@@ -287,7 +287,7 @@ def test_store_is_private_and_records_its_session(store_result):
     assert store_result["dirMode"] == 0o700
     assert store_result["metaMode"] == 0o600
     meta = store_result["meta"]
-    assert meta["version"] == 1 and meta["piDurableVersion"] == "1.7.0"
+    assert meta["version"] == 1 and meta["piDurableVersion"] == "1.11.0"
     assert meta["sessionFile"].endswith("session.jsonl")
     assert {"createdAt", "lastOpenedAt"} <= meta.keys()
 
@@ -425,7 +425,7 @@ def test_loader_names_the_package_when_it_is_absent_or_wrong_and_exports_hold(tm
     for message in (out["absent"], out["mismatch"]):
         assert f"@earendil-works/pi-durable@{out['pin']}" in message
     assert "could not be loaded" in out["absent"]
-    assert "npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.7.0" in out["absent"]
+    assert "npm install --prefix ~/.pi/agent @earendil-works/pi-durable@1.11.0" in out["absent"]
     assert "1.8.0" in out["mismatch"]
     assert out["missing"] == []
 
