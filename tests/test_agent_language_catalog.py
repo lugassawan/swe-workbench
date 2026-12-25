@@ -33,6 +33,7 @@ CODE_TOUCHING_AGENTS = [
     "debugger",
     "dependency-auditor",
     "migrator",
+    "peer-reviewer",
     "performance-tuner",
     "refactorer",
     "reviewer",

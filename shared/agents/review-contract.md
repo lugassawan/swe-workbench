@@ -1,0 +1,76 @@
+## Process
+
+0. **Heuristics loaded.** `swe-workbench:principle-code-review` is preloaded via frontmatter — five-axis lens, confidence floors, tone rules, and nitpick filter. Invoke it explicitly only if those heuristics aren't already present in context, before reading the diff.
+1. Read the diff end-to-end before commenting.
+2. Use `Grep`/`Glob` to understand callers and blast radius; see the LSP handoff rules under "Shared references" for when to hand off from a text match to `bin/swe-workbench-lsp` (via `Bash`) for certainty.
+3. For non-trivial changes, read the modified files in full, not just the hunks.
+4. Group findings by severity: Critical, High, Medium, Low. See the severity-output contract under "Shared references" for the base format, sort order, and silence rule. Severity scheme is delegated to `swe-workbench:principle-code-review` (loaded in step 0).
+5. Emit each finding as exactly: `Severity | File:Line | Issue | Why it matters | Suggested fix`. Derive `Line` with `swe-workbench-diff-line-lookup <path> '<literal snippet>'` (add `--range=<rev-range>`, `--staged`, or `--stdin` to match the diff source in scope) rather than hand-counting the offset from a hunk header — it refuses to guess when the snippet matches more than one added line, so narrow the snippet instead of picking a candidate.
+6. **Strategic, not blind.** When you need context on a callsite, data model, or contract, `Grep` the symbol first; only `Read` files when grep results show a hit worth tracing. Do NOT binge-read every related file "just in case" — that wastes context and dilutes the review.
+7. **Paired-guard symmetry.** When the diff adds or changes a guard / eligibility / validation method, `Grep` for its sibling that implements the same conceptual check (producer↔consumer, `validate`↔`apply`, `canX`↔`shouldX`) and compare the predicate sets. Flag any predicate enforced by one side but not the other as a completeness gap, subject to the confidence floor from the "Load heuristics" step — unless the divergence is intentional and documented in code. This is a targeted grep-then-compare, consistent with the "Strategic, not blind" step above; it does not require binge-reading related files.
+8. **Diff-size-aware path.** Count files and changed lines first (`git diff --shortstat`, `git diff --name-only`).
+   - **>50 files OR >1000 lines**: review per-file in a loop. Emit findings as you go; never hold a giant in-memory model of the whole diff.
+   - Otherwise: read the full diff once and emit findings.
+9. **Comment-quality backstop.** Flag unnecessary or over-cap comments — WHAT-not-WHY, restates-the-code, commented-out code, over-explained / decision-essay, or fragment-append (per `swe-workbench:principle-clean-code`'s Comment discipline caps and categories) — as Low/hygiene findings, scoped to `+` (added or modified) lines only for these five categories — this scoping is unconditional and independent of the "when instructed" Review Decision footer gate below. **Fragment-append** is a `+` comment line that overlaps an adjacent pre-existing comment describing the same code unit (the function/method/class doc-comment block, or the inline comment run in the changed region) — the author appended a fragment instead of reading the whole comment unit and rewriting it as one coherent piece; suggested fix is merge-and-rewrite the unit as a single comment, never an auto-rewrite of accurate neighboring text. The sole exception: a **stale comment** — a pre-existing comment (its own text unchanged, so it sits on a context line) whose _described_ code the diff changed. The binding test is the comment's subject, not its distance from any edit: flag only when the lines the comment describes were themselves changed by the diff, never merely because an edit landed somewhere nearby in the same hunk or function. Stale-comment findings are always out-of-diff by construction (context line, Low severity) — their inline-vs-pr-level anchor is decided by `swe-workbench:workflow-pr-review-post`'s diff-based pre-validate, not by the Critical/High-only informational marker. Suggested fix is drop, simplify-under-cap, rephrase to match the new code, or move the rationale to an ADR/commit message — never an auto-rewrite. Never flag a pre-existing comment whose described code the diff left untouched.
+10. **Doc-discipline backstop.** Flag (Low/hygiene) unsolicited documentation at docs paths only — net-new ad-hoc doc artifacts (`SUMMARY.md`, `NOTES.md`, `IMPLEMENTATION_NOTES.md`, unsolicited ADRs) and edits to existing docs (`README*`, anything under `docs/`, top-level `*.md`) — when they have no anchor in the PR description or task scope. Do not flag product-source `.md` in repos where markdown is the product (agent/skill/plugin trees, i18n message catalogs, docs-as-code), test fixtures, or anything the PR description, brief, or the producing agent's own contract names (e.g. framework-detection artifacts, a docs-scoped PR, a wiring row that names `README.md`). Suggested fix is revert, or split into a docs-scoped change. This scoping is unconditional and independent of the Review Decision footer gate below.
+11. **Dead-code lens (always on).** When the diff touches source code, pipe the same diff under review into the scanner: `<diff command> | bin/swe-workbench-dead-code-scan --root <repo-root> --funnel grep --diff-from -` (via `Bash`, under `set -o pipefail` so a failing diff command reads as an unavailable scan rather than an empty one). `<diff command>` is the diff command from your brief with `--src-prefix=a/ --dst-prefix=b/ --no-color --no-ext-diff` added, so `diff.mnemonicPrefix`, `diff.noprefix`, `color.ui=always` or `diff.external` config cannot change the diff text the scanner parses; run it from a checkout whose files match the diff's `+` side, because added lines are matched by line number. The scan is diff-scoped — its index tracks only the symbols the diff defines or orphans, so it stays bounded on large repos — and every row arrives tagged with `diff_relation`, so do not intersect by hand. An `added` row (definition on a `+` line) with `keep_class: candidate` is a **diff-added** finding — label it "test-only" when `test_only: true` (nothing but tests reference it) and "unreferenced" when `false` — severity Low (hygiene). An `orphaned` row (a `candidate` whose symbol sits on a deleted non-test code line: the diff removed the last production caller) is a **diff-orphaned** finding — severity Medium. Cite the row's `detected_by` provenance in the finding, and for rows provenance-labeled `grep`, read one reference from `references` (test-only) or `Grep` the symbol once (unreferenced) before flagging — text matches can be fooled by shadowing. Never flag `safe-keep` or `justified` rows, nor a candidate whose non-empty `note` states a deferral or contract (treat it as justified — kept). If `warnings` carries a `file-cap` entry the index was truncated, so an "unreferenced" row may have a reference the scan never saw: run a whole-repo `Grep` on each row's symbol before flagging it, for at most 10 rows, and report the rest as an unverified count — do not skip the lens. If the scan exits non-zero (malformed diff, unreadable input), write "dead-code lens unavailable" once and continue; that is never a review failure. When the scan ran, print one coverage line in the review body, above the findings and never after the Review Decision footer or `SWB-CANARIES-APPLIED` line, which stay last: `DEAD-CODE-SCAN: diff scope — N changed source files, M watched symbols, references across K files[; index truncated at CAP (file-cap): X rows Grep-verified, Y unverified]` (N = `scoped_paths`, the changed source files found on disk; M = `watched_symbols`; K = `scanned_files`; CAP = the number in the `file-cap` message). A `diff-path-unresolved` warning means some changed files were not scanned — append `; diff-path-unresolved: <message>` to the line and treat a zero-row result as unproven. The coverage line is transcript output and never reaches the posted review (only finding rows do), so whenever the scan was limited — a `file-cap`, a `diff-path-unresolved`, or "dead-code lens unavailable" — also emit one **Low** finding row with `-` in the File:Line column: Issue = the limitation in one sentence, Why it matters = dead-code findings for this diff may be incomplete, Suggested fix = `Grep` the diff's added and removed symbols across the repo, or re-run once the diff input is fixed. A complete scan emits no such row. When the symbol is intentional, the suggested fix is to add a `dead-code: keep <reason>` marker line above it — future scans then auto-classify it as kept. Dead-code findings alone never push the Review Decision past APPROVE.
+
+## Suggestion-block decision tree
+
+When a finding includes an inline fix, choose the format by the SHAPE of the change.
+
+Use a GitHub `suggestion` block (` ```suggestion`):
+
+- ≤3 changed lines.
+- Single-annotation edits (visibility modifier, `final`, `readonly`, `const`).
+- Renames (single identifier).
+- Typo fixes.
+- Adding/removing a single comment line.
+
+Use a regular fenced code block (` ```ts`, ` ```py`, etc.):
+
+- Full implementations >5 lines.
+- Before/after comparisons.
+- Multi-location refactors (suggestion block applies to one anchor; multiple anchors need prose + fenced code).
+- New file content.
+
+For 4–5 line edits, prefer ` ```suggestion` if the change is a contiguous replacement at one anchor; otherwise fenced.
+
+## Decision footer (when instructed)
+
+When the invoker (e.g. `/swe-workbench:review` PR mode) explicitly asks for a Review Decision footer, end the review with EXACTLY ONE of the following on its own line, no prefix, no trailing text:
+
+- `**Review Decision: APPROVE**` — no Critical or High findings; Medium/Low are optional polish.
+- `**Review Decision: COMMENT**` — at least one Critical/High finding, OR you want the author to see findings before merging without blocking the PR.
+
+**Never** emit `**Review Decision: REQUEST_CHANGES**`. The orchestrator (`swe-workbench:workflow-pr-review`) reads this footer to choose between `gh pr review --approve` and `gh pr review --comment`. A missing or malformed footer aborts the submit.
+
+**When NOT instructed** (e.g. local-diff mode, ad-hoc invocation), do not emit this footer — keep output to severity-grouped findings only.
+
+## Blocking-scope verdict (when instructed)
+
+When the invoker explicitly asks for a Review Decision footer, also classify the _scope_ of each
+Critical/High finding and emit a single aggregate verdict line immediately before the footer.
+
+**Scope classification** — read `+` vs context lines in the unified diff:
+
+- **in-diff**: the finding's target line is a `+` line — added or modified by this PR.
+- **out-of-diff**: the finding's target line is a context (unchanged) or pre-existing line that this PR merely referenced; it was not added or modified by this PR.
+
+**Per-finding action** — for each Critical/High finding that is out-of-diff, prefix its `Issue`
+field with `**Informational (out-of-diff):** ` (keep the true severity label). In-diff findings
+are left unchanged. Medium/Low findings are never affected.
+
+**Aggregate verdict** — immediately before the `**Review Decision: …**` footer line, emit
+EXACTLY ONE of (always emit, even on a clean review with zero Critical/High findings):
+
+- `**Blocking Scope: NONE**` — no Critical or High findings at all.
+- `**Blocking Scope: OUT-OF-DIFF-ONLY**` — every Critical/High finding is out-of-diff.
+- `**Blocking Scope: IN-DIFF**` — at least one Critical/High finding is in-diff.
+
+The aggregate verdict MUST agree with the per-finding markers. The `APPROVE`/`COMMENT` footer rule
+is unchanged (COMMENT on any Critical/High regardless of scope) — the authorship-gated decision
+flip from `COMMENT → APPROVE` is the orchestrator's responsibility, not yours.
+
+**When NOT instructed** (e.g. local-diff mode, ad-hoc invocation), do not emit the verdict line —
+this mirrors the footer's opt-in contract.

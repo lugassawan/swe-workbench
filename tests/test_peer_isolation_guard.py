@@ -1,0 +1,101 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import _CLEAN_ENV
+
+ROOT = Path(__file__).parent.parent
+GUARD = ROOT / "hooks" / "peer_isolation_guard.py"
+
+
+@pytest.fixture
+def home(tmp_path):
+    for folder in (".claude/projects/slug/memory", ".claude/projects/slug/s1/tool-results",
+                   ".claude/agent-memory", ".claude/plans", ".local/state/swe-workbench/memory",
+                   "repo/src"):
+        (tmp_path / folder).mkdir(parents=True)
+    return tmp_path
+
+
+def run(home, tool, tool_input, agent="swe-workbench:peer-reviewer"):
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+               "cwd": str(home / "repo")}
+    if agent is not None:
+        payload["agent_type"] = agent
+    env = {k: v for k, v in _CLEAN_ENV.items()
+           if k not in ("CLAUDE_CONFIG_DIR", "XDG_STATE_HOME", "SWE_WORKBENCH_MEMORY_STATE_DIR")}
+    result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True,
+                            capture_output=True, env={**env, "HOME": str(home)}, check=True)
+    if not result.stdout:
+        return False
+    return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+DENIED = [
+    ("Read", {"file_path": "{home}/.claude/projects/slug/memory/MEMORY.md"}),
+    ("Read", {"file_path": "{home}/.claude/projects/slug/s1.jsonl"}),
+    ("Read", {"file_path": "{home}/.claude/projects/slug/s1/subagents/a.jsonl"}),
+    ("Read", {"file_path": "{home}/.claude/projects/slug/s1/tool-results/../../memory/a.md"}),
+    ("Read", {"file_path": "{home}/.CLAUDE/plans/p.md"}),
+    ("Read", {"file_path": "{home}/.claude/CLAUDE.md"}),
+    ("Read", {"file_path": "{home}/.claude/agent-memory/reviewer/MEMORY.md"}),
+    ("Read", {"file_path": "{home}/repo/.claude/agent-memory-local/x.md"}),
+    ("Read", {"file_path": "{home}/.local/state/swe-workbench/memory/v1/slug/a.md"}),
+    ("Grep", {"pattern": "x", "path": "{home}/.claude"}),
+    ("Grep", {"pattern": "x", "path": "{home}"}),
+    ("Glob", {"pattern": "{home}/.claude/projects/**/*.md"}),
+    ("Glob", {"pattern": "../.claude/plans/*"}),
+    ("Bash", {"command": "cat ~/.claude/projects/slug/memory/MEMORY.md"}),
+    ("Bash", {"command": 'rg secret "$HOME/.claude"'}),
+    ("Bash", {"command": "ls {home}/.claude/plans"}),
+    ("Bash", {"command": "git log && swe-workbench-memory render"}),
+    ("Skill", {"skill": "swe-workbench:memory"}),
+]
+
+ALLOWED = [
+    ("Read", {"file_path": "{home}/repo/src/a.py"}),
+    ("Read", {"file_path": "{home}/repo/CLAUDE.md"}),
+    ("Read", {"file_path": "{home}/.claude/projects/slug/s1/tool-results/t.txt"}),
+    ("Grep", {"pattern": "memory"}),
+    ("Grep", {"pattern": "x", "path": "{home}/repo"}),
+    ("Glob", {"pattern": "**/*.md"}),
+    ("Bash", {"command": "git diff origin/main...HEAD"}),
+    ("Bash", {"command": "grep -n swe-workbench-memory bin/README.md"}),
+    ("Bash", {"command": "cat ~/.claude/projects/slug/s1/tool-results/t.txt"}),
+    ("Skill", {"skill": "swe-workbench:principle-security"}),
+]
+
+
+def _fill(tool_input, home):
+    return {key: value.replace("{home}", str(home)) for key, value in tool_input.items()}
+
+
+@pytest.mark.parametrize("tool,tool_input", DENIED)
+def test_peer_is_denied(home, tool, tool_input):
+    assert run(home, tool, _fill(tool_input, home))
+
+
+@pytest.mark.parametrize("tool,tool_input", ALLOWED)
+def test_peer_keeps_normal_access(home, tool, tool_input):
+    assert not run(home, tool, _fill(tool_input, home))
+
+
+@pytest.mark.parametrize("agent", [None, "reviewer", "swe-workbench:reviewer", "other:peer-reviewer"])
+def test_other_callers_are_untouched(home, agent):
+    target = {"file_path": str(home / ".claude/projects/slug/memory/MEMORY.md")}
+    assert not run(home, "Read", target, agent=agent)
+
+
+def test_unprefixed_agent_type_is_guarded(home):
+    target = {"file_path": str(home / ".claude/CLAUDE.md")}
+    assert run(home, "Read", target, agent="peer-reviewer")
+
+
+def test_hook_is_registered_for_every_guarded_tool():
+    data = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    matchers = [entry["matcher"] for entry in data["hooks"]["PreToolUse"]
+                if any("peer_isolation_guard.py" in hook["command"] for hook in entry["hooks"])]
+    assert matchers == ["Read|Grep|Glob|Bash|Skill"]

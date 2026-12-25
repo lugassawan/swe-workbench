@@ -135,7 +135,7 @@ Everything the last three write accumulates under `.claude/cache/` (`skill-usage
 
 The remaining acceptance criterion from the C3 re-scope: triage the 20 agents beyond the
 three heaviest
-(`senior-engineer`, `architect`, `reviewer`) and sweep only those whose dispatch-ledger <!-- validate: prose-ref -->
+(`senior-engineer`, `architect`, `reviewer`; `peer-reviewer` preloads the same set as `reviewer`) and sweep only those whose dispatch-ledger <!-- validate: prose-ref -->
 preload share makes them plausible demotion candidates. Condition 1's ≥ 500-token floor
 filters nothing here — the smallest preloaded skill anywhere is `principle-design-patterns` <!-- validate: prose-ref -->
 at 816 est. tokens (refactorer) — so the triage is economic: where would a demotion move

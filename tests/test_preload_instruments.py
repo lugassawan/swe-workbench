@@ -350,7 +350,7 @@ def test_all_agents_carry_the_preload_canary_citation_block():
     the static agent files, so it does not need `requires_node`."""
     agents_dir = ROOT / "agents"
     agent_files = sorted(agents_dir.glob("*.md"))
-    assert len(agent_files) == 23, f"expected 23 agents/*.md files, found {len(agent_files)}"
+    assert len(agent_files) == 24, f"expected 24 agents/*.md files, found {len(agent_files)}"
 
     for path in agent_files:
         text = path.read_text()
@@ -388,7 +388,8 @@ def test_recorded_measurements_document_cache_read_fraction_and_c3_decision():
     assert "C3 decision:" in section, "expected a written C3 proceed/drop decision line"
 
 
-SWEEP_MANDATED_AGENTS = {"senior-engineer", "architect", "reviewer"}
+# peer-reviewer preloads exactly what reviewer does, so reviewer's sweep covers it.
+SWEEP_MANDATED_AGENTS = {"senior-engineer", "architect", "reviewer", "peer-reviewer"}
 TRIAGE_REQUIRED_AGENTS = sorted(
     p.stem for p in (ROOT / "agents").glob("*.md") if p.stem not in SWEEP_MANDATED_AGENTS
 )

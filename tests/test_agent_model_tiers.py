@@ -28,6 +28,7 @@ EXPECTED_TIERS = {
     "e2e-test-verifier": "haiku",
     "e2e-test-writer": "sonnet",
     "migrator": "opus",
+    "peer-reviewer": "sonnet",
     "performance-tuner": "sonnet",
     "product-designer": "sonnet",
     "product-manager": "haiku",

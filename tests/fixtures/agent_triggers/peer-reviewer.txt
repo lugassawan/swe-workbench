@@ -1,0 +1,4 @@
+# Representative dispatch prompts for peer-reviewer
+Give this opened pull request a fresh-eyes peer review from someone who knows nothing about how it was built
+I have a PR number; have a peer who never saw the plan review the pull request after delivery
+peer review of the already opened pull request, with no knowledge of how it was built

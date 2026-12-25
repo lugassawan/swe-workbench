@@ -64,6 +64,7 @@ const OUTPUT_FAMILIES: Readonly<Record<string, OutputFamily>> = {
   "redundancy-assessor": "audit",
   refactorer: "implementation",
   reviewer: "review",
+  "peer-reviewer": "review",
   "security-auditor": "audit",
   "senior-engineer": "advisory",
   "tech-writer": "advisory",

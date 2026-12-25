@@ -37,7 +37,7 @@ LSP_SRC = SHARED_DIR / "agents" / "lsp.md"
 BIN_SCRIPTS_TS = ROOT / "pi" / "extensions" / "bin-scripts.ts"
 
 # The four agents this feature's shared doc still targets.
-LSP_AGENTS = ["reviewer", "auditor", "debugger", "refactorer"]
+LSP_AGENTS = ["reviewer", "peer-reviewer", "auditor", "debugger", "refactorer"]
 
 # The eight subcommands named in shared/agents/lsp.md.
 SCRIPT_SUBCOMMANDS = [

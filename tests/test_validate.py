@@ -3071,6 +3071,7 @@ _SHARED_DIR = Path(__file__).parent.parent / "shared"
 
 _O2_AGENTS = [
     "reviewer",
+    "peer-reviewer",
     "security-auditor",
     "accessibility-auditor",
     "performance-tuner",

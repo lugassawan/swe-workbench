@@ -68,6 +68,7 @@ Applied to every entry in `hooks/hooks.json`, no `if` buys anything:
 | `bash_guard.sh` | `PreToolUse` / `Bash` | `Bash(*)` is exactly redundant with `matcher` |
 | `skill_usage_record.sh` | `PreToolUse` / `Skill` | `Skill(*)` is exactly redundant with `matcher` |
 | `worktree_permission_grant.sh` | `PreToolUse` / `Read\|Edit\|Write` | Worktree root is runtime-resolved, not a static path rule |
+| `peer_isolation_guard.py` | `PreToolUse` / `Read\|Grep\|Glob\|Bash\|Skill` | Only the calling agent decides, and `if` cannot match `agent_type` |
 | `secret_guard.py` | `PreToolUse` / `Write\|Edit` | Same as `worktree_permission_grant.sh` — no static pattern captures "contains a credential" |
 | `handoff_guard.py` | `PreToolUse` / `Bash\|Edit\|Write` | Lease ownership is runtime-resolved per worktree, not a static path/pattern rule |
 | `rtk_worktree_guard.sh` | `PreToolUse` / `Bash` | The decision depends on `rtk rewrite`'s runtime answer for the exact command and on a per-session marker; `Bash(git *)` would miss `ls && git status` and `FOO=1 git status` |
@@ -76,6 +77,17 @@ Applied to every entry in `hooks/hooks.json`, no `if` buys anything:
 | `skill_usage_flush.sh` | `SubagentStop` | No tool call to match against — inert at best, disabling at worst |
 | `workflow_resume_hint.sh` ×3 | `SessionStart` | Same — lifecycle events carry no tool call |
 | `memory_hint.sh` ×3 | `SessionStart` | Same — lifecycle events carry no tool call |
+
+## Peer reviewer isolation
+
+`peer_isolation_guard.py` acts only when `agent_type` is the peer reviewer, with or without the
+plugin prefix. It denies project memory, agent memory, session transcripts, plans, the user
+`CLAUDE.md`, the `swe-workbench` memory store and command, and the `swe-workbench:memory`
+skill. Saved tool output under `projects/<project>/<session>/tool-results/` stays readable.
+
+This prevents bias and is not a security boundary: Bash matching only catches the usual
+spellings. Pi has no equivalent hook, so there the peer is only started without project
+instructions and told what to leave alone.
 
 ## Prepared cleanup capability
 
