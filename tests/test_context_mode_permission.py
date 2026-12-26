@@ -83,6 +83,11 @@ def test_lexer_rejects_uncertain_syntax(code):
 
 
 ALLOWED = [
+    "jq '.[] | select(.x == 1)' a.json",
+    "jq '.[] > 1' a.json",
+    "jq '.a == .b and .c' a.json",
+    "jq '.[] | .x, .[] == 1' a.json",
+    "grep -E 'a{,3}' a.py",
     "cd /tmp; /bin/ls -la",
     "cd src && ls",
     "echo hello world",
@@ -145,6 +150,15 @@ ALLOWED = [
 ]
 
 REFUSED = [
+    "jq '.[] and .[]' a.json",
+    "jq '.[] == .[]' a.json",
+    "jq '.a[] < .b[]' a.json",
+    "jq '.[] or .[]' a.json | jq -s length",
+    "jq '.x | .[] != .[]' a.json",
+    "grep -E 'a{,32767}' a.py",
+    "grep 'a\\{,32767\\}' a.py",
+    "git grep 'a\\{,32767\\}'",
+    "grep -E -e 'x' -e 'a{,999}' a.py",
     # not on the list
     "rm a.py",
     "awk 1 a.py",

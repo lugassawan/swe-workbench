@@ -311,20 +311,30 @@ JQ_TOKEN = re.compile(
     |\.(?!\.)
     |"[^"\\]*"
     |[0-9]+(?:\.[0-9]+)?(?![.A-Za-z0-9_])
-    |==|!=|<=|>=|[<>|?]
-    |(?:keys|length|and|or|not|true|false|null)(?![A-Za-z0-9_])""",
+    |(?P<pipe>\|)
+    |(?P<operator>==|!=|<=|>=|[<>]|(?:and|or)(?![A-Za-z0-9_]))
+    |\?
+    |(?:keys|length|not|true|false|null)(?![A-Za-z0-9_])""",
     re.VERBOSE,
 )
 
 
 def _simple_jq(program: str) -> bool:
-    """Inside select() and map() every filter yields at most one value, so nothing multiplies."""
-    depth = index = 0
+    """Nothing may multiply: select() and map() hold single values, and an operator
+    between two pipes or commas has at most one generator to combine."""
+    depth = index = generators = 0
+    compared = False
     while index < len(program):
         token = JQ_TOKEN.match(program, index)
         if token is None or (depth and token.lastgroup in ("each", "comma")):
             return False
         depth += {"open": 1, "close": -1}.get(token.lastgroup, 0)
+        if token.lastgroup in ("pipe", "comma") and not depth:
+            generators, compared = 0, False
+        generators += token.lastgroup == "each"
+        compared = compared or (token.lastgroup == "operator" and not depth)
+        if compared and generators > 1:
+            return False
         index = token.end()
     return depth == 0
 
@@ -375,7 +385,7 @@ def _heavy_pattern(args: list[str]) -> bool:
     """Regex engines copy repeated expressions, so stacked or grouped repetition can take gigabytes."""
     if sum(len(re.findall(r"[*+?{]", arg)) for arg in args) > REPETITIONS:
         return True
-    if any(int(bound) > 255 for arg in args for pair in re.findall(r"\{([0-9]+),?([0-9]*)", arg) for bound in pair if bound):
+    if any(int(bound) > 255 for arg in args for pair in re.findall(r"\{([0-9]*),?([0-9]*)", arg) for bound in pair if bound):
         return True
     return any(
         len(re.findall(r"\{[0-9,]", arg)) > 1
