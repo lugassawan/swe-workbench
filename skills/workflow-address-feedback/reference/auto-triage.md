@@ -10,9 +10,10 @@ Set only by the peer review loop. Everything in `SKILL.md` applies except what i
   withholds everyone else's text. Entries with `skip_reason` `not-own` always wait for a human: do
   not read them elsewhere, reply to them or resolve them. List them at the end, and also before the
   early "nothing to triage" exit, so feedback from others is never reported as none.
-- In Phase 2, stop before editing and report it if `acquire` reports `dirty` or `diverged`, or if
-  `git -C "$WT" rev-parse HEAD` differs from the fetch's `.data.head_sha`: a branch that is only
-  ahead carries unpushed commits that no one reviewed.
+- In Phase 2, stop before editing and report it if `acquire` reports `dirty` or `diverged`, or
+  unless the reviewed head SHA the caller passed, the fetch's `.data.head_sha` and
+  `git -C "$WT" rev-parse HEAD` are all the same. A moved pull request needs a fresh review, and a
+  branch that is only ahead carries unpushed commits that no one reviewed.
 - Handle Medium and above. Leave Low findings open and list them.
 
 ## Per finding (replaces the Phase 3 prompts, the Phase 4 fix question and the reply questions)
@@ -28,16 +29,20 @@ names, then decide:
 - **Ask**: the code cannot settle it, for example a product decision. Ask the owner that one
   question, then continue.
 
-The caller may also hand you a still-open finding that has no thread of its own. Triage it like any
-other, with nothing to reply to or resolve. When it has passed you a finding, do not take the early
-"nothing to triage" exit.
+The caller also hands you the current review's findings. One that matches none of your eligible
+threads has no thread of its own: it was skipped as unchanged, or folded into another reviewer's.
+Triage it from the code alone, without reading, replying to or resolving anyone else's thread. When
+the caller passed you a finding, do not take the early "nothing to triage" exit.
 
 ## Phase 4: verify before publishing
 
 After the fixes, run the target repository's full test suite and its lint step, found the way
 `swe-workbench:workflow-development` detects them. If anything fails, stop: no commit and no push.
-Report the failure and the path `$WT`, then unset `WT` before running Phase 7, so the worktree and
-its uncommitted fixes are kept. If no finding needed an edit, skip the commit and say so.
+If no finding needed an edit, skip the commit and say so.
+
+Once this pass has edited files, every stop until they are committed (a failed test, lint or
+failed commit, or any other error) keeps them: report the path `$WT`, then unset `WT` before
+running Phase 7, so the worktree survives. Phase 7 still reaps the scratch and state files.
 
 Only then `git add` the files this pass edited, nothing else, and invoke
 `swe-workbench:workflow-commit-and-pr` with "commit this", then "push this". Neither previews.

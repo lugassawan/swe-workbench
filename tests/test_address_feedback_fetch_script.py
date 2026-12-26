@@ -1589,3 +1589,17 @@ def test_own_findings_only_withholds_everyone_elses_text():
     for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this", "old news", "resolved rant"):
         assert text not in withheld
     assert "--own-findings-only" in mod.build_arg_parser().format_help()
+
+
+def test_unattended_snapshots_have_their_own_files():
+    """A manual run on the same PR must never overwrite what an unattended run is about to read."""
+    mod = _load_module()
+    manual, unattended = mod.snapshot_names("o-r-7", False), mod.snapshot_names("o-r-7", True)
+    assert manual == ("o-r-7-threads.json", "o-r-7-pr-comments.json")
+    assert not set(manual) & set(unattended)
+
+    sweep_text = SWEEP_RESIDUALS.read_text()
+    for name in unattended:
+        suffix = name.removeprefix("o-r-7")
+        assert f'"$ADDR_FEEDBACK_DIR/$N{suffix}"' in sweep_text
+        assert f'"$ADDR_FEEDBACK_DIR/${{SCOPE_STEM}}{suffix}"' in sweep_text

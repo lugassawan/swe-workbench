@@ -137,6 +137,12 @@ def restrict_to_own(threads: list[dict], pr_comments: list[dict], me: str) -> tu
     )
 
 
+def snapshot_names(stem: str, own_findings_only: bool) -> tuple[str, str]:
+    """File names for the two snapshots; unattended runs never share a manual run's."""
+    infix = "-own" if own_findings_only else ""
+    return f"{stem}{infix}-threads.json", f"{stem}{infix}-pr-comments.json"
+
+
 def strip_finding_key_markers(body: str) -> str:
     return _FINDING_KEY_LINE_RE.sub("", body).rstrip()
 
@@ -620,8 +626,8 @@ def main(argv: list[str] | None = None) -> int:
         pr_branch = pr_data.get("headRefName") or ""
 
         triage_path = STATE_DIR / f"{stem}-triage.json"
-        threads_path = STATE_DIR / f"{stem}-threads.json"
-        pr_comments_path = STATE_DIR / f"{stem}-pr-comments.json"
+        threads_path, pr_comments_path = (
+            STATE_DIR / name for name in snapshot_names(stem, args.own_findings_only))
         # Dual-read: a pre-upgrade session's resume point lives at
         # the legacy un-scoped triage path — still visible to a scoped run,
         # but only when a same-numbered legacy preflight JSON also exists and

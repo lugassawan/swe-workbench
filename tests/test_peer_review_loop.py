@@ -64,3 +64,21 @@ def test_unchanged_review_still_reaches_triage():
     assert "`unchanged`" in loop
     assert "no new thread" in loop
     assert "passed you a finding" in _read(FEEDBACK / "reference" / "auto-triage.md")
+
+
+def test_any_stop_before_the_commit_keeps_the_worktree():
+    text = _read(FEEDBACK / "reference" / "auto-triage.md")
+    assert "failed commit" in text
+    assert "until they are committed" in text
+
+
+def test_every_current_finding_reaches_triage():
+    loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
+    assert "every Medium-or-above finding of this review" in loop
+    assert "another reviewer" in _read(FEEDBACK / "reference" / "auto-triage.md")
+
+
+def test_triage_edits_only_the_reviewed_revision():
+    loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
+    assert "reviewed head SHA" in loop
+    assert "reviewed head SHA" in _read(FEEDBACK / "reference" / "auto-triage.md")
