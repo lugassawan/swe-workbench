@@ -27,7 +27,7 @@ At most three reviews. Keep the round number and the ledger in the workflow stat
    reviewed head SHA, and every Medium-or-above finding of this review except CLARIFIED repeats,
    each with its path and concern: some have no new thread of yours. Then record each finding's
    path, concern, disposition and commit in the ledger.
-6. Stop if tests failed, the pass made no edits, or a reply or resolve failed.
+6. Stop if tests or lint failed, the pass made no edits, or a reply or resolve failed.
 
 Ask the user only when the code cannot settle a finding.
 

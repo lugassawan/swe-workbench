@@ -36,8 +36,10 @@ the caller passed you a finding, do not take the early "nothing to triage" exit.
 
 ## Phase 4: verify before publishing
 
-After the fixes, run the target repository's full test suite and its lint step, found the way
-`swe-workbench:workflow-development` detects them. If anything fails, stop: no commit and no push.
+After the fixes, run the target repository's full test suite and its lint steps. Take both from its
+CI workflows or contributor docs. Fall back to `swe-workbench:workflow-development`'s language
+detection only when neither names any: a linter the repository never runs can fail on code this pass
+did not touch and block every fix. If anything fails, stop: no commit and no push.
 If no finding needed an edit, skip the commit and say so.
 
 Once this pass has edited files, every stop until they are committed (a failed test, lint or

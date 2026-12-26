@@ -82,3 +82,12 @@ def test_triage_edits_only_the_reviewed_revision():
     loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
     assert "reviewed head SHA" in loop
     assert "reviewed head SHA" in _read(FEEDBACK / "reference" / "auto-triage.md")
+
+
+def test_unattended_lint_is_what_the_repository_runs():
+    """A guessed linter the repository never runs would block every unattended fix."""
+    text = _read(FEEDBACK / "reference" / "auto-triage.md")
+    assert "CI workflows or contributor docs" in text
+    assert "only when neither names any" in text
+    loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
+    assert "Stop if tests or lint failed" in loop
