@@ -83,6 +83,9 @@ def test_lexer_rejects_uncertain_syntax(code):
 
 
 ALLOWED = [
+    "grep -E 'a{,255}' a.py",
+    r"grep 'a\{1,3\}' a.py",
+    r"grep 'a\{,3\}' a.py",
     "jq '.[] | select(.x == 1)' a.json",
     "jq '.[] > 1' a.json",
     "jq '.a == .b and .c' a.json",
@@ -150,6 +153,16 @@ ALLOWED = [
 ]
 
 REFUSED = [
+    r"grep -E 'a{\,32767}' a.py",
+    r"grep 'a\{\,32767\}' a.py",
+    r"grep -E 'a{1\,32767}' a.py",
+    r"grep -E 'a{,3\0000}' a.py",
+    r"grep -E '((a{\,255}){\,255}){\,255}' a.py",
+    r"git grep -e 'a\{\,32767\}'",
+    "git grep -E 'a{,32767}'",
+    "grep -E 'a{,256}' a.py",
+    # Linear, but refused: the check counts generators, not operands.
+    "jq '.[][] == 1' a.json",
     "jq '.[] and .[]' a.json",
     "jq '.[] == .[]' a.json",
     "jq '.a[] < .b[]' a.json",

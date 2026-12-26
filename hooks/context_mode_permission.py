@@ -385,6 +385,9 @@ def _heavy_pattern(args: list[str]) -> bool:
     """Regex engines copy repeated expressions, so stacked or grouped repetition can take gigabytes."""
     if sum(len(re.findall(r"[*+?{]", arg)) for arg in args) > REPETITIONS:
         return True
+    # GNU engines read "\," as a comma and "\0" as a digit inside a bound.
+    if any(re.search(r"\{[0-9,]*\\[0,]", arg) for arg in args):
+        return True
     if any(int(bound) > 255 for arg in args for pair in re.findall(r"\{([0-9]*),?([0-9]*)", arg) for bound in pair if bound):
         return True
     return any(
