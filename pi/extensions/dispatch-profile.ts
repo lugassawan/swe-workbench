@@ -64,6 +64,7 @@ const OUTPUT_FAMILIES: Readonly<Record<string, OutputFamily>> = {
   "redundancy-assessor": "audit",
   refactorer: "implementation",
   reviewer: "review",
+  "peer-reviewer": "review",
   "security-auditor": "audit",
   "senior-engineer": "advisory",
   "tech-writer": "advisory",
@@ -95,7 +96,7 @@ function effectiveEffort(profile: DispatchProfile, agent: string, declaredEffort
 }
 
 function preloadPlan(profile: DispatchProfile, agent: string, skillIds: readonly string[]) {
-  if (profile !== "economy" || agent !== "reviewer") {
+  if (profile !== "economy" || (agent !== "reviewer" && agent !== "peer-reviewer")) {
     return { preloadSkillIds: skillIds, onDemandSkillIds: [] as readonly string[] };
   }
   return {

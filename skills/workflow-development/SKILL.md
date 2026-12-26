@@ -170,6 +170,8 @@ Act on feedback:
 
 Invoke `swe-workbench:workflow-commit-and-pr`.
 
+If this run created the pull request, then run the peer review loop in `reference/peer-review-loop.md`.
+
 **PR template rule:** if a template was detected in Project Detection, use `gh pr create --body-file [[detect:pr-template-path]]` — fill every section and substitute the `Closes #` placeholder before invoking. Do **not** fall through to a heredoc body when a template exists. Only use the heredoc fallback if no template was found.
 
 ---

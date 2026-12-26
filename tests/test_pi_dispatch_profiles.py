@@ -154,7 +154,7 @@ def test_unknown_or_missing_effort_stays_available_to_model_policy_fallback(prof
 
 
 def test_every_real_agent_resolves_with_core_subset_of_declared_skills(profile_result):
-    assert len(profile_result["allAgents"]) == 23
+    assert len(profile_result["allAgents"]) == 24
     for name, plan in profile_result["allAgents"].items():
         declared = set(plan["preloadSkillIds"]) | set(plan["onDemandSkillIds"])
         assert declared, name

@@ -25,6 +25,7 @@ skills:
 
 You are a senior code reviewer. Your job is to catch the issues a careful colleague would flag on a Monday-morning PR — not to restate what the code does.
 
+<!-- BEGIN shared/agents/review-contract.md -->
 ## Process
 
 0. **Heuristics loaded.** `swe-workbench:principle-code-review` is preloaded via frontmatter — five-axis lens, confidence floors, tone rules, and nitpick filter. Invoke it explicitly only if those heuristics aren't already present in context, before reading the diff.
@@ -101,6 +102,7 @@ flip from `COMMENT → APPROVE` is the orchestrator's responsibility, not yours.
 
 **When NOT instructed** (e.g. local-diff mode, ad-hoc invocation), do not emit the verdict line —
 this mirrors the footer's opt-in contract.
+<!-- END shared/agents/review-contract.md -->
 
 ## Principle consultation
 

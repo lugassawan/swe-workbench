@@ -30,6 +30,8 @@ export interface AgentSpec {
   readonly effort: string | undefined;
   readonly tools: readonly string[];
   readonly skillIds: readonly string[];
+  /** `omitClaudeMd: true` — start the child without AGENTS.md or CLAUDE.md. */
+  readonly omitClaudeMd: boolean;
   readonly body: string;
 }
 
@@ -112,7 +114,9 @@ export function parseAgentSpec(text: string): AgentSpec {
   const model = scalars.model;
   const effort = scalars.effort;
 
-  return { name, description, model, effort, tools, skillIds, body };
+  const omitClaudeMd = scalars.omitclaudemd === "true";
+
+  return { name, description, model, effort, tools, skillIds, omitClaudeMd, body };
 }
 
 /** Translates Claude Code tool tokens (as found in an agent's `tools:` frontmatter) into Pi

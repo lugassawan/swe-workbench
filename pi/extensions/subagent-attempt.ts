@@ -14,6 +14,7 @@ export interface AttemptInput {
   readonly prompt: string;
   readonly systemPrompt: string;
   readonly toolNames: readonly string[];
+  readonly omitContextFiles?: boolean;
   readonly model: string | undefined;
   readonly thinking: string | undefined;
   readonly cwd: string;
@@ -40,6 +41,7 @@ export async function runSubagentAttempt(pi: ExtensionAPI, input: AttemptInput):
     ];
     if (input.model) args.push("--model", input.model);
     if (input.thinking) args.push("--thinking", input.thinking);
+    if (input.omitContextFiles) args.push("--no-context-files");
     const result = await pi.exec("pi", args, { cwd: input.cwd, timeout: TASK_TIMEOUT_MS, signal: input.signal });
     if (result.code !== 0) {
       const stderr = capOutput(result.stderr.trim()) || "(no stderr)";

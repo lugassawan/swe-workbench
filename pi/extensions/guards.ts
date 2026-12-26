@@ -63,6 +63,11 @@ export type GateContext = Pick<ExtensionContext, "cwd" | "hasUI" | "signal"> & {
   readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
 };
 
+/** A child asked to skip context files must not get memory or workflow state either. */
+export function startedWithoutContextFiles(argv: readonly string[]): boolean {
+  return argv.includes("--no-context-files") || argv.includes("-nc");
+}
+
 /** The bash/write/edit verdicts, independent of how the tool call reached us. */
 export function createGuardEvaluator(root: string, run: RunGuard = defaultRunGuard) {
   // Applies a guard's OWN declared posture to a run with no real verdict — spawn
@@ -170,14 +175,14 @@ export function registerGuards(pi: ExtensionAPI, root: string, options: Register
   // Gated on project trust: both hints here inject content into model context (repo-committed
   // workflow state, agent-written cross-harness memory) — an untrusted repo must see neither.
   pi.on("session_start", async (event, ctx) => {
-    if (!ctx.isProjectTrusted()) return;
+    if (!ctx.isProjectTrusted() || startedWithoutContextFiles(process.argv)) return;
     const source = sessionStartSource(event as SessionStartEvent);
     await emitHint(RESUME_HINT_SCRIPT, resumeHintPayload(ctx.cwd, source), ctx, "swe-workbench:workflow-resume-hint", "nextTurn");
     await emitHint(MEMORY_HINT_SCRIPT, memoryHintPayload(ctx.cwd, "pi"), ctx, "swe-workbench:memory-hint", "nextTurn");
   });
 
   pi.on("session_compact", async (event, ctx) => {
-    if (!ctx.isProjectTrusted()) return;
+    if (!ctx.isProjectTrusted() || startedWithoutContextFiles(process.argv)) return;
     const source = sessionCompactSource(event as SessionCompactEvent);
     await emitHint(RESUME_HINT_SCRIPT, resumeHintPayload(ctx.cwd, source), ctx, "swe-workbench:workflow-resume-hint", "nextTurn");
     await emitHint(MEMORY_HINT_SCRIPT, memoryHintPayload(ctx.cwd, "pi"), ctx, "swe-workbench:memory-hint", "nextTurn");

@@ -14,6 +14,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "Read|Grep|Glob|Bash|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/peer_isolation_guard.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

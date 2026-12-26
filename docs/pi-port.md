@@ -20,6 +20,10 @@ permission *for*. The opt-in `context_mode_permission.py` hook likewise handles
 Claude Code's `PermissionRequest` event and has no equivalent Pi prompt to grant;
 it is recorded as `"n/a"` in the hook inventory.
 
+`peer_isolation_guard.py` is `"n/a"` too: it keys on Claude Code's `agent_type`, which Pi tool
+calls do not carry. On Pi the peer reviewer is started with `--no-context-files` and told what to
+leave alone, with nothing enforcing it.
+
 Recorded as an explicit `"n/a"` row in `tests/test_pi_contract.py`'s `HOOK_PI_STATUS` inventory
 — as are `skill_usage_record.sh`/`skill_usage_flush.sh` (§4 records why their concept, runtime
 Skill invocation by a dispatched subagent, has no Pi counterpart either) and
@@ -61,9 +65,9 @@ phase started.
 
 The harness-native `LSP` tool is main-loop-only on Claude Code 2.1.237 — absent from every
 subagent's tool registry, even at the maximum grant a subagent can hold
-(`docs/dependencies.md`'s "Language servers" section). None of the four consumers
-(`swe-workbench:reviewer`, `swe-workbench:auditor`, `swe-workbench:debugger`,
-`swe-workbench:refactorer`) grant `LSP` in their `tools:` frontmatter; all four grant `Bash`
+(`docs/dependencies.md`'s "Language servers" section). None of the five consumers
+(`swe-workbench:reviewer`, `swe-workbench:peer-reviewer`, `swe-workbench:auditor`, `swe-workbench:debugger`,
+`swe-workbench:refactorer`) grant `LSP` in their `tools:` frontmatter; all five grant `Bash`
 instead (pinned by `tests/test_lsp_literacy.py`'s `test_agent_does_not_grant_native_lsp_tool`).
 The real capability is `bin/swe-workbench-lsp`, a stdlib-only script that speaks LSP JSON-RPC to a
 locally installed language server directly — reachable via `Bash` on any harness, with no
@@ -76,7 +80,7 @@ one-entry capability row naming `swe-workbench-lsp`'s subcommands) into the Tier
 Pi session is already told the capability exists. A Pi-registered `LSP` tool would fork the
 886-line script plus `tests/test_lsp_script.py`'s suite into a second implementation, teach the
 two harnesses different vocabularies for one capability — the opposite of what
-`pi/extensions/tool-vocab.ts` exists to do — and gain zero callers, since the four consumers
+`pi/extensions/tool-vocab.ts` exists to do — and gain zero callers, since the five consumers
 already reach the capability through `Bash`.
 
 Recorded as an explicit `"n/a"` decision — mirroring §1 and §2 — rather than left implicit.

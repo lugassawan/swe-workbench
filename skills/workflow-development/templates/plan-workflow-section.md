@@ -104,4 +104,6 @@ EOF
 ```
 
 > **Sub-skill:** `swe-workbench:workflow-commit-and-pr`
+
+If this run created the pull request, finish with the peer review loop (`swe-workbench:workflow-development` → `reference/peer-review-loop.md`): at most three reviews by `swe-workbench:peer-reviewer`.
 ````

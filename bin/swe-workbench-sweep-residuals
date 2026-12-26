@@ -290,7 +290,7 @@ _attribute_legacy_state() {
       RETAIN_REASON="legacy triage retained by policy — user decisions, unrecoverable"
       return
       ;;
-    "$N-pr-comments.json")
+    "$N-pr-comments.json"|"$N-own-pr-comments.json")
       repo_url=$(jq -r '.[0].repository_url // empty' "$f" 2>/dev/null) || repo_url=""
       if [ -z "$repo_url" ] || [ "$repo_url" = "null" ]; then
         RETAIN_REASON="legacy pr-comments not attributable (no repository_url)"
@@ -301,7 +301,7 @@ _attribute_legacy_state() {
       fi
       return
       ;;
-    "$N-threads.json"|"$N-post-threads-"*".json")
+    "$N-threads.json"|"$N-own-threads.json"|"$N-post-threads-"*".json")
       # Set-paired with the same invocation's preflight JSON: a refetchable
       # snapshot, swept iff the sibling is absent (already cleaned) or ours.
       # The sibling lives in the file's OWN directory — $N-threads.json is an
@@ -406,6 +406,8 @@ if [ "$ADDR_FEEDBACK_STATE_ROOT_SAFE" = "1" ]; then
     "$ADDR_FEEDBACK_DIR/$N.json"
     "$ADDR_FEEDBACK_DIR/$N-threads.json"
     "$ADDR_FEEDBACK_DIR/$N-pr-comments.json"
+    "$ADDR_FEEDBACK_DIR/$N-own-threads.json"
+    "$ADDR_FEEDBACK_DIR/$N-own-pr-comments.json"
     "$ADDR_FEEDBACK_DIR/$N-triage.json"
     "$ADDR_FEEDBACK_DIR/$N-worktree.json"
   )
@@ -441,6 +443,8 @@ if [ -n "$SCOPE_SLUG" ]; then
       "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}.json"
       "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-threads.json"
       "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-pr-comments.json"
+      "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-own-threads.json"
+      "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-own-pr-comments.json"
       "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-triage.json"
       "$ADDR_FEEDBACK_DIR/${SCOPE_STEM}-worktree.json"
     )

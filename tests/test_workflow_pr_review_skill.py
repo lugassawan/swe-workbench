@@ -202,7 +202,7 @@ def test_pr_review_skill_uses_one_repo_source_for_state_and_run_dir_scope():
 
 def test_pr_review_skill_passes_run_dir_as_reviewer_scratch_boundary():
     text = SKILL_MD.read_text()
-    step4 = text.split("### Step 4 — Invoke `swe-workbench:reviewer`")[1].split(
+    step4 = text.split("### Step 4 — Invoke `swe-workbench:$REVIEWER_AGENT`")[1].split(
         "### Step 5 — Parse decision footer"
     )[0]
     assert "$RUN_DIR" in step4

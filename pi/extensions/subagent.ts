@@ -106,7 +106,7 @@ export function registerSubagent(
       onUpdate?.({ content: [], details: dispatch.details });
       if (dispatch.warning && ctx.hasUI) ctx.ui.notify(dispatch.warning, "warning");
       const input = (systemPrompt: string) => ({
-        prompt, systemPrompt, toolNames,
+        prompt, systemPrompt, toolNames, omitContextFiles: spec.omitClaudeMd,
         model: dispatch.model ? `${dispatch.model.provider}/${dispatch.model.id}` : undefined,
         thinking: dispatch.thinking, cwd: ctx.cwd, signal,
       });

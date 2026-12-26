@@ -19,6 +19,7 @@ EXPECTED_SHARED_AGENT_STEMS = {
     "lsp",
     "preload-canary-citation",
     "principles",
+    "review-contract",
     "severity-output-contract",
     "skill-catalog-pointer",
     "workflows",
@@ -56,7 +57,7 @@ def test_agents_dir_walk_finds_only_top_level_agent_files():
     all_md = list((ROOT / "agents").rglob("*.md"))
     top_level_md = list((ROOT / "agents").glob("*.md"))
     assert all_md == top_level_md
-    assert len(top_level_md) == 23
+    assert len(top_level_md) == 24
 
 
 def test_commands_dir_walk_finds_only_top_level_command_files():

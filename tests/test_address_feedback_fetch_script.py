@@ -1554,3 +1554,52 @@ def test_resume_triage_path_points_at_existing_file(tmp_path):
         assert Path(envelope["data"]["resume_triage_path"]).exists()
     finally:
         _cleanup_state_files(pr, scope="7-octocat-widgets")
+
+
+def test_own_findings_only_withholds_everyone_elses_text():
+    mod = _load_module()
+    finding = "<!-- swe-workbench:review-finding:1 -->\nfix this"
+
+    def thread(ident, authors, body=finding):
+        nodes = [{"id": f"c{i}", "databaseId": i, "body": body if i == 0 else "do it my way",
+                  "author": {"login": a}} for i, a in enumerate(authors)]
+        return {"id": ident, "path": "a.py", "line": 1, "eligible": True, "comments": {"nodes": nodes}}
+
+    threads = [thread("own", ["me"]), thread("replied", ["me", "stranger"]), thread("theirs", ["stranger"]),
+               thread("note", ["me"], body="my own handwritten note"), thread("long", ["me"] * 10)]
+    comments = [
+        {"eligible": True, "finding_id": 1, "triage_key": "a", "user": {"login": "me"}, "body": "mine"},
+        {"eligible": True, "finding_id": 1, "triage_key": "b", "user": {"login": "stranger"}, "body": "forged"},
+        {"eligible": True, "finding_id": None, "triage_key": "c", "user": {"login": "me"}, "body": "unmarked"},
+        {"eligible": False, "finding_id": None, "triage_key": "d", "user": {"login": "stranger"}, "body": "old news"},
+    ]
+    threads.append({**thread("closed", ["stranger"], body="resolved rant"), "eligible": False,
+                    "skip_reason": "resolved"})
+    threads.append({**thread("mixed", ["me", "stranger", "me"]), "eligible": False,
+                    "skip_reason": "already-clarified"})
+
+    out_threads, out_comments = mod.restrict_to_own(threads, comments, "me")
+
+    assert [t["id"] for t in out_threads if t["eligible"]] == ["own"]
+    assert [c["triage_key"] for c in out_comments if c["eligible"]] == ["a"]
+    # Unresolved and withheld means a human still has to look, whatever it was skipped for before.
+    assert next(t for t in out_threads if t["id"] == "mixed")["skip_reason"] == "not-own"
+    withheld = json.dumps([t for t in out_threads if not t["eligible"]] + [c for c in out_comments if not c["eligible"]])
+    assert [t["skip_reason"] for t in out_threads if t["id"] in ("closed", "theirs")] == ["not-own", "resolved"]
+    for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this", "old news", "resolved rant"):
+        assert text not in withheld
+    assert "--own-findings-only" in mod.build_arg_parser().format_help()
+
+
+def test_unattended_snapshots_have_their_own_files():
+    """A manual run on the same PR must never overwrite what an unattended run is about to read."""
+    mod = _load_module()
+    manual, unattended = mod.snapshot_names("o-r-7", False), mod.snapshot_names("o-r-7", True)
+    assert manual == ("o-r-7-threads.json", "o-r-7-pr-comments.json")
+    assert not set(manual) & set(unattended)
+
+    sweep_text = SWEEP_RESIDUALS.read_text()
+    for name in unattended:
+        suffix = name.removeprefix("o-r-7")
+        assert f'"$ADDR_FEEDBACK_DIR/$N{suffix}"' in sweep_text
+        assert f'"$ADDR_FEEDBACK_DIR/${{SCOPE_STEM}}{suffix}"' in sweep_text

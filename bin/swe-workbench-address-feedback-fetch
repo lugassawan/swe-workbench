@@ -113,6 +113,36 @@ def compute_thread_eligibility(node: dict, current_user: str) -> tuple[bool, str
     return True, None
 
 
+def _thread_is_own_finding(thread: dict, me: str) -> bool:
+    nodes = (thread.get("comments") or {}).get("nodes") or []
+    # The query returns at most ten comments, so a full page may hide someone else's reply.
+    return (
+        0 < len(nodes) < 10
+        and all(((node.get("author") or {}).get("login") or "") == me for node in nodes)
+        and _REVIEW_FINDING_LINE_RE.match(nodes[0].get("body") or "") is not None
+    )
+
+
+def restrict_to_own(threads: list[dict], pr_comments: list[dict], me: str) -> tuple[list[dict], list[dict]]:
+    """Unattended triage sees only the runner's own findings; other text is withheld."""
+
+    def withheld(item: dict) -> dict:
+        kept = {key: item[key] for key in ("id", "path", "line", "triage_key", "parent_comment_id") if key in item}
+        return {**kept, "eligible": False, "skip_reason": "resolved" if item.get("skip_reason") == "resolved" else "not-own"}
+
+    return (
+        [t if _thread_is_own_finding(t, me) else withheld(t) for t in threads],
+        [c if c.get("finding_id") is not None and _comment_login(c) == me else withheld(c)
+         for c in pr_comments],
+    )
+
+
+def snapshot_names(stem: str, own_findings_only: bool) -> tuple[str, str]:
+    """File names for the two snapshots; unattended runs never share a manual run's."""
+    infix = "-own" if own_findings_only else ""
+    return f"{stem}{infix}-threads.json", f"{stem}{infix}-pr-comments.json"
+
+
 def strip_finding_key_markers(body: str) -> str:
     return _FINDING_KEY_LINE_RE.sub("", body).rstrip()
 
@@ -560,6 +590,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--pr", required=True)
     p.add_argument("--repo", default=None, help="owner/repo scope for state-file names "
                    "; defaults to the cwd's origin remote, else legacy names")
+    p.add_argument("--own-findings-only", action="store_true",
+                   help="for unattended triage: withhold everything but your own review findings")
     return p
 
 
@@ -594,8 +626,8 @@ def main(argv: list[str] | None = None) -> int:
         pr_branch = pr_data.get("headRefName") or ""
 
         triage_path = STATE_DIR / f"{stem}-triage.json"
-        threads_path = STATE_DIR / f"{stem}-threads.json"
-        pr_comments_path = STATE_DIR / f"{stem}-pr-comments.json"
+        threads_path, pr_comments_path = (
+            STATE_DIR / name for name in snapshot_names(stem, args.own_findings_only))
         # Dual-read: a pre-upgrade session's resume point lives at
         # the legacy un-scoped triage path — still visible to a scoped run,
         # but only when a same-numbered legacy preflight JSON also exists and
@@ -646,6 +678,9 @@ def main(argv: list[str] | None = None) -> int:
                 pr_comments_raw, preflight["author_login"], current_user, reviews=reviews_raw,
             )
 
+            if args.own_findings_only:
+                threads, pr_comments = restrict_to_own(threads, pr_comments, current_user)
+
             _atomic_write_json(threads_path, threads)
             _atomic_write_json(pr_comments_path, pr_comments)
 
@@ -666,7 +701,8 @@ def main(argv: list[str] | None = None) -> int:
                 eligible_threads=sum(1 for t in threads if t["eligible"]),
                 skipped_threads_clarified=sum(1 for t in threads if t.get("skip_reason") == "already-clarified"),
                 eligible_pr_comments=sum(1 for c in pr_comments if c["eligible"]),
-                skipped_pr_comments=sum(1 for c in pr_comments if not c["eligible"]),
+                skipped_pr_comments=sum(
+                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") != "not-own"),
                 resume_available=resume_available,
             )
     except FetchError as exc:
