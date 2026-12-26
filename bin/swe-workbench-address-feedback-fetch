@@ -128,7 +128,7 @@ def restrict_to_own(threads: list[dict], pr_comments: list[dict], me: str) -> tu
 
     def withheld(item: dict) -> dict:
         kept = {key: item[key] for key in ("id", "path", "line", "triage_key", "parent_comment_id") if key in item}
-        return {**kept, "eligible": False, "skip_reason": item.get("skip_reason") or "not-own"}
+        return {**kept, "eligible": False, "skip_reason": "resolved" if item.get("skip_reason") == "resolved" else "not-own"}
 
     return (
         [t if _thread_is_own_finding(t, me) else withheld(t) for t in threads],

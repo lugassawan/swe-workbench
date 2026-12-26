@@ -19,7 +19,7 @@ def test_auto_triage_only_handles_your_own_review_findings():
     text = _read(FEEDBACK / "reference" / "auto-triage.md")
     assert "--own-findings-only" in text and "not-own" in text
     assert "always wait" in text
-    assert text.index("full test suite") < text.index("push")
+    assert text.index("full test suite") < text.index('"push this"')
 
 
 def test_loop_is_capped_and_checks_the_cap_before_fixing():
@@ -47,3 +47,20 @@ def test_unattended_fetch_is_filtered_from_the_first_call():
     skill = _read(FEEDBACK / "SKILL.md")
     assert "before Phase 1" in skill
     assert skill.index("--own-findings-only") < skill.index("swe-workbench-address-feedback-fetch --pr")
+
+
+def test_unattended_push_publishes_only_its_own_commit():
+    text = _read(FEEDBACK / "reference" / "auto-triage.md")
+    assert ".data.head_sha" in text
+    assert "rev-list --count" in text
+
+
+def test_failed_verification_keeps_the_worktree_with_the_fixes():
+    assert "unset `WT`" in _read(FEEDBACK / "reference" / "auto-triage.md")
+
+
+def test_unchanged_review_still_reaches_triage():
+    loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
+    assert "`unchanged`" in loop
+    assert "no new thread" in loop
+    assert "passed you a finding" in _read(FEEDBACK / "reference" / "auto-triage.md")

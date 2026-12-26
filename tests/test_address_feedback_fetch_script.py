@@ -1575,11 +1575,15 @@ def test_own_findings_only_withholds_everyone_elses_text():
     ]
     threads.append({**thread("closed", ["stranger"], body="resolved rant"), "eligible": False,
                     "skip_reason": "resolved"})
+    threads.append({**thread("mixed", ["me", "stranger", "me"]), "eligible": False,
+                    "skip_reason": "already-clarified"})
 
     out_threads, out_comments = mod.restrict_to_own(threads, comments, "me")
 
     assert [t["id"] for t in out_threads if t["eligible"]] == ["own"]
     assert [c["triage_key"] for c in out_comments if c["eligible"]] == ["a"]
+    # Unresolved and withheld means a human still has to look, whatever it was skipped for before.
+    assert next(t for t in out_threads if t["id"] == "mixed")["skip_reason"] == "not-own"
     withheld = json.dumps([t for t in out_threads if not t["eligible"]] + [c for c in out_comments if not c["eligible"]])
     assert [t["skip_reason"] for t in out_threads if t["id"] in ("closed", "theirs")] == ["not-own", "resolved"]
     for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this", "old news", "resolved rant"):
