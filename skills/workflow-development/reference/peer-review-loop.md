@@ -1,6 +1,7 @@
 # Peer review loop (end of Phase 5)
 
-A peer who knows only the pull request reviews it, and the findings are fixed.
+A peer who knows only the pull request reviews it. Its findings, and feedback from trusted people,
+are fixed or answered.
 
 ## When it runs
 
@@ -20,18 +21,24 @@ At most three reviews. Keep the round number and the ledger in the workflow stat
 2. Check each finding in the review's own output, posted or not, against the ledger by path and
    concern, however it is worded. A repeat of a
    CLARIFIED finding keeps that disposition. A repeat of an ADDRESSED one is still open.
-3. Stop if nothing but CLARIFIED repeats is Medium or above.
-4. Stop if this was the third review. The cap is checked here, before fixing, so no fix ships
-   unreviewed.
-5. Invoke `swe-workbench:workflow-address-feedback` with `TRIAGE_MODE=auto`, the ledger, the
-   reviewed head SHA, and every Medium-or-above finding of this review except CLARIFIED repeats,
-   each with its path and concern: some have no new thread of yours. Then record each finding's
-   path, concern, disposition and commit in the ledger.
-6. Stop if tests or lint failed, the pass made no edits, or a reply or resolve failed.
+3. Invoke `swe-workbench:workflow-address-feedback` with `TRIAGE_MODE=auto`, the ledger, the
+   reviewed head SHA, and every finding of this review, Low included, each with its path and
+   concern: some have no new thread of yours. Do this even when the review found nothing: the pass
+   also picks up feedback from trusted people. Then record each item's path, concern, author,
+   disposition and commit in the ledger.
+4. Stop if tests or lint failed, or the pass hit any other stop: a failed commit or push, reply or
+   resolve.
+5. Stop if the pass fixed nothing Medium or above, or if this was the third review. A fix for
+   someone else's feedback counts as Medium or above. The cap limits reviews, not fixes, so it is
+   checked after fixing. No review has seen the commits of this last pass: mark them not
+   re-reviewed in the ledger.
 
-Ask the user only when the code cannot settle a finding.
+Ask the user only when the code cannot settle a finding, or feedback asks for more than this pull
+request.
 
 ## Report
 
-State why the loop stopped, the rounds run, what was fixed and in which commits, and every
-finding still open, Low ones included.
+State why the loop stopped, the rounds run, and what was fixed and in which commits. Put fixes made
+after the last review under their own "Fixed, not re-reviewed" heading. List every finding answered
+without a change, with the reason, and every item still open, with what blocked it. For feedback
+left to the owner, give its author and location.

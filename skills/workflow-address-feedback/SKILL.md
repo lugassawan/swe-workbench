@@ -36,8 +36,8 @@ command -v swe-workbench-address-feedback-fetch >/dev/null 2>&1 || {
   echo "swe-workbench runtime commands not on PATH — reinstall or update the swe-workbench plugin." >&2
   exit 1
 }
-OWN_ONLY=$([ "${TRIAGE_MODE:-human}" = auto ] && printf -- '--own-findings-only')
-RESULT=$(swe-workbench-address-feedback-fetch --pr "$PR" $OWN_ONLY \
+TRUSTED_ONLY=$([ "${TRIAGE_MODE:-human}" = auto ] && printf -- '--trusted-only')
+RESULT=$(swe-workbench-address-feedback-fetch --pr "$PR" $TRUSTED_ONLY \
   | swe-workbench-result-check swb.address-feedback-fetch/1) || exit 1
 STATE=$(printf '%s' "$RESULT" | jq -r '.data.state')
 JSON=$(printf '%s' "$RESULT" | jq -r '.data.pr_json_path')
