@@ -1122,6 +1122,7 @@ class TestOpenPrFullFetch:
             envelope = json.loads(result.stdout)
             assert envelope["data"]["eligible_pr_comments"] == 1
             assert envelope["data"]["skipped_pr_comments"] == 1
+            assert envelope["data"]["trusted_only"] is False
             written = json.loads(Path(envelope["data"]["pr_comments_path"]).read_text())
             assert [(item["finding_id"], item["eligible"]) for item in written] == [(2, False), (7, True)]
         finally:
@@ -1696,6 +1697,7 @@ def test_trusted_only_run_asks_for_trust_fields_and_filters_every_source(tmp_pat
         assert result.returncode == 0, result.stderr
         data = json.loads(result.stdout)["data"]
         assert (data["eligible_threads"], data["eligible_pr_comments"], data["skipped_pr_comments"]) == (1, 1, 0)
+        assert data["trusted_only"] is True
         written = Path(data["threads_path"]).read_text() + Path(data["pr_comments_path"]).read_text()
         assert "trusted words" in written and "trusted summary" in written
         assert "hostile words" not in written

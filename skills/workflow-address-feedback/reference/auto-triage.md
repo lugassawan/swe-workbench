@@ -13,6 +13,8 @@ Set only by the peer review loop. Everything in `SKILL.md` applies except what i
   resolve them. List them with their author and location, and list unresolved `already-clarified`
   threads too. Do both at the end, and also before the early "nothing to triage" exit, so feedback
   from others is never reported as none.
+- Do not invoke `swe-workbench:ticket-context`, here or through `swe-workbench:workflow-commit-and-pr`: it reads
+  issue comments from every author, which the filter never sees.
 - Stop before reading either snapshot unless `.data.trusted_only` is `true`: without it, nothing was
   withheld.
 - Trusted people's conversation comments and non-empty review bodies count as feedback here, unlike
