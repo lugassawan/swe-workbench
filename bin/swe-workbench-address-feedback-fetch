@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch + eligibility projection for workflow-address-feedback's Phase 1.
 
-Usage: swe-workbench-address-feedback-fetch --pr <N>
+Usage: swe-workbench-address-feedback-fetch --pr <N> [--repo <owner/repo>] [--trusted-only]
 
 Wraps bin/swe-workbench-preflight-pr (invoked via a scoped `bash -c` subshell that
 `eval`s its `printf %q`-quoted KEY=VALUE output and re-emits the six fields
@@ -73,6 +73,8 @@ _FINDING_KEY_LINE_RE = re.compile(r"(?m)^[ \t]*<!-- swe-workbench:finding-key:v1
 _BATCH_SEPARATOR = "\n\n---\n\n"
 # Match the producer's batch cap to bound projected triage items.
 MAX_BATCH_SECTIONS = 50
+# GitHub's own relationship labels for people whose text may drive an unattended fix.
+_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 _THREADS_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!, $after: String) {
@@ -83,7 +85,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
         nodes {
           id isResolved path line startLine
           comments(first: 10) {
-            nodes { id databaseId body author { login } }
+            nodes { id databaseId body authorAssociation author { __typename login } }
           }
         }
       }
@@ -113,33 +115,61 @@ def compute_thread_eligibility(node: dict, current_user: str) -> tuple[bool, str
     return True, None
 
 
-def _thread_is_own_finding(thread: dict, me: str) -> bool:
-    nodes = (thread.get("comments") or {}).get("nodes") or []
-    # The query returns at most ten comments, so a full page may hide someone else's reply.
+def _is_trusted(login: str, is_bot: bool, association: str | None, me: str) -> bool:
+    """The runner, or a person GitHub ties to the repository. Unknown is not trusted."""
+    return bool(login) and (login == me or (not is_bot and association in _TRUSTED_ASSOCIATIONS))
+
+
+def _node_login(node: dict) -> str:
+    return ((node.get("author") or {}).get("login") or "")
+
+
+def _node_is_trusted(node: dict, me: str) -> bool:
+    login = _node_login(node)
+    is_bot = (node.get("author") or {}).get("__typename") == "Bot" or login.endswith("[bot]")
+    return _is_trusted(login, is_bot, node.get("authorAssociation"), me)
+
+
+def _thread_is_trusted(nodes: list[dict], me: str) -> bool:
+    # The query returns at most ten comments, so a full page may hide a stranger's reply.
+    if not 0 < len(nodes) < 10 or not all(_node_is_trusted(node, me) for node in nodes):
+        return False
+    # The runner's own threads count only when a review posted them, not as handwritten notes.
+    return _node_login(nodes[0]) != me or _REVIEW_FINDING_LINE_RE.match(nodes[0].get("body") or "") is not None
+
+
+def _comment_is_trusted(comment: dict, me: str) -> bool:
+    login = _comment_login(comment)
+    if not _is_trusted(login, _is_bot_comment(comment), comment.get("author_association"), me):
+        return False
+    return login != me or comment.get("finding_id") is not None
+
+
+def restrict_to_trusted(threads: list[dict], pr_comments: list[dict], me: str) -> tuple[list[dict], list[dict]]:
+    """Unattended triage reads only trusted people's text; everything else is withheld."""
+
+    def withheld(item: dict, author_login: str) -> dict:
+        keys = ("id", "path", "line", "triage_key", "parent_comment_id", "html_url")
+        kept = {key: item[key] for key in keys if key in item}
+        reason = "resolved" if item.get("skip_reason") == "resolved" else "not-trusted"
+        return {**kept, "author_login": author_login, "eligible": False, "skip_reason": reason}
+
+    def thread_view(thread: dict) -> dict:
+        nodes = (thread.get("comments") or {}).get("nodes") or []
+        if _thread_is_trusted(nodes, me):
+            return thread
+        blamed = next((node for node in nodes if not _node_is_trusted(node, me)), nodes[0] if nodes else {})
+        return withheld(thread, _node_login(blamed))
+
     return (
-        0 < len(nodes) < 10
-        and all(((node.get("author") or {}).get("login") or "") == me for node in nodes)
-        and _REVIEW_FINDING_LINE_RE.match(nodes[0].get("body") or "") is not None
+        [thread_view(thread) for thread in threads],
+        [c if _comment_is_trusted(c, me) else withheld(c, _comment_login(c)) for c in pr_comments],
     )
 
 
-def restrict_to_own(threads: list[dict], pr_comments: list[dict], me: str) -> tuple[list[dict], list[dict]]:
-    """Unattended triage sees only the runner's own findings; other text is withheld."""
-
-    def withheld(item: dict) -> dict:
-        kept = {key: item[key] for key in ("id", "path", "line", "triage_key", "parent_comment_id") if key in item}
-        return {**kept, "eligible": False, "skip_reason": "resolved" if item.get("skip_reason") == "resolved" else "not-own"}
-
-    return (
-        [t if _thread_is_own_finding(t, me) else withheld(t) for t in threads],
-        [c if c.get("finding_id") is not None and _comment_login(c) == me else withheld(c)
-         for c in pr_comments],
-    )
-
-
-def snapshot_names(stem: str, own_findings_only: bool) -> tuple[str, str]:
+def snapshot_names(stem: str, trusted_only: bool) -> tuple[str, str]:
     """File names for the two snapshots; unattended runs never share a manual run's."""
-    infix = "-own" if own_findings_only else ""
+    infix = "-own" if trusted_only else ""
     return f"{stem}{infix}-threads.json", f"{stem}{infix}-pr-comments.json"
 
 
@@ -338,11 +368,15 @@ def _is_handled(projection: dict, owner_comments: list[dict]) -> bool:
 
 def compute_pr_comment_eligibility(
     comments: list[dict], author: str, me: str, reviews: list[dict] | None = None,
+    *, trusted_only: bool = False,
 ) -> list[dict]:
     """Project valid marked batches and keep legacy comments addressable on re-runs. Review
     bodies contribute only marked batches (valid ones per finding, malformed ones as one item):
     a plain review summary is not PR feedback. Handled markers and manual replies are still
-    read from the issue comments, where the reply flow posts them."""
+    read from the issue comments, where the reply flow posts them.
+
+    With `trusted_only`, bot comments and other people's plain review summaries are projected
+    too, so restrict_to_trusted can act on the trusted ones and list the rest."""
     owner_comments = [comment for comment in comments if _comment_login(comment) in (author, me)]
     # Parse owner automation once rather than per candidate.
     owner_automated = [
@@ -352,6 +386,8 @@ def compute_pr_comment_eligibility(
     candidates: list[dict] = []
     for comment in comments:
         if _is_bot_comment(comment):
+            if trusted_only:
+                candidates.append(project_legacy_pr_comment(comment))
             continue
         batch = parse_review_finding_batch(comment)
         if batch is not None:
@@ -360,12 +396,24 @@ def compute_pr_comment_eligibility(
             # Keep malformed batches visible as one legacy triage item.
             candidates.append(project_legacy_pr_comment(comment))
     for review in reviews or []:
-        if _is_bot_comment(review) or review.get("state") == "PENDING" or not review.get("submitted_at"):
+        if review.get("state") == "PENDING" or not review.get("submitted_at"):
             continue
-        review_batch = parse_review_body_batch(review)
+        is_bot = _is_bot_comment(review)
+        if is_bot and not trusted_only:
+            continue
+        review_batch = None if is_bot else parse_review_body_batch(review)
         if review_batch is not None:
             candidates.extend(review_batch)
-        elif REVIEW_BATCH_MARKER in (review.get("body") or "") and isinstance(review.get("id"), int):
+            continue
+        body = review.get("body") or ""
+        malformed_batch = not is_bot and REVIEW_BATCH_MARKER in body
+        plain_summary = (
+            trusted_only
+            and _comment_login(review) != me
+            and review.get("state") != "DISMISSED"
+            and bool(strip_finding_key_markers(body).strip())
+        )
+        if (malformed_batch or plain_summary) and isinstance(review.get("id"), int):
             candidates.append(project_legacy_review(review))
 
     result = []
@@ -590,8 +638,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--pr", required=True)
     p.add_argument("--repo", default=None, help="owner/repo scope for state-file names "
                    "; defaults to the cwd's origin remote, else legacy names")
-    p.add_argument("--own-findings-only", action="store_true",
-                   help="for unattended triage: withhold everything but your own review findings")
+    p.add_argument("--trusted-only", action="store_true",
+                   help="for unattended triage: withhold everything but your own review findings "
+                        "and feedback from owners, members and collaborators")
     return p
 
 
@@ -627,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
 
         triage_path = STATE_DIR / f"{stem}-triage.json"
         threads_path, pr_comments_path = (
-            STATE_DIR / name for name in snapshot_names(stem, args.own_findings_only))
+            STATE_DIR / name for name in snapshot_names(stem, args.trusted_only))
         # Dual-read: a pre-upgrade session's resume point lives at
         # the legacy un-scoped triage path — still visible to a scoped run,
         # but only when a same-numbered legacy preflight JSON also exists and
@@ -676,10 +725,11 @@ def main(argv: list[str] | None = None) -> int:
             reviews_raw = fetch_reviews_raw(owner, repo, pr, script_dir)
             pr_comments = compute_pr_comment_eligibility(
                 pr_comments_raw, preflight["author_login"], current_user, reviews=reviews_raw,
+                trusted_only=args.trusted_only,
             )
 
-            if args.own_findings_only:
-                threads, pr_comments = restrict_to_own(threads, pr_comments, current_user)
+            if args.trusted_only:
+                threads, pr_comments = restrict_to_trusted(threads, pr_comments, current_user)
 
             _atomic_write_json(threads_path, threads)
             _atomic_write_json(pr_comments_path, pr_comments)
@@ -702,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
                 skipped_threads_clarified=sum(1 for t in threads if t.get("skip_reason") == "already-clarified"),
                 eligible_pr_comments=sum(1 for c in pr_comments if c["eligible"]),
                 skipped_pr_comments=sum(
-                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") != "not-own"),
+                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") != "not-trusted"),
                 resume_available=resume_available,
             )
     except FetchError as exc:

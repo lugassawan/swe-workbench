@@ -15,18 +15,18 @@ def test_triage_mode_defaults_to_human_and_is_not_a_command_flag():
     assert "TRIAGE_MODE" not in _read(ROOT / "commands" / "address-feedback.md")
 
 
-def test_auto_triage_only_handles_your_own_review_findings():
+def test_auto_triage_handles_only_trusted_feedback():
     text = _read(FEEDBACK / "reference" / "auto-triage.md")
-    assert "--own-findings-only" in text and "not-own" in text
+    assert "--trusted-only" in text and "not-trusted" in text
     assert "always wait" in text
     assert text.index("full test suite") < text.index('"push this"')
 
 
-def test_loop_is_capped_and_checks_the_cap_before_fixing():
+def test_loop_is_capped_and_checks_the_cap_after_fixing():
     text = _read(DEVELOPMENT / "reference" / "peer-review-loop.md")
     for phrase in ("REVIEWER_AGENT=peer-reviewer", "TRIAGE_MODE=auto", "three reviews", "Medium", "ledger"):
         assert phrase in text
-    assert text.index("third review") < text.index("TRIAGE_MODE=auto")
+    assert text.index("TRIAGE_MODE=auto") < text.index("third review")
 
 
 def test_loop_runs_only_after_phase_five_created_the_pr():
@@ -46,7 +46,7 @@ def test_phase_five_and_its_callers_point_at_the_loop():
 def test_unattended_fetch_is_filtered_from_the_first_call():
     skill = _read(FEEDBACK / "SKILL.md")
     assert "before Phase 1" in skill
-    assert skill.index("--own-findings-only") < skill.index("swe-workbench-address-feedback-fetch --pr")
+    assert skill.index("--trusted-only") < skill.index("swe-workbench-address-feedback-fetch --pr")
 
 
 def test_unattended_push_publishes_only_its_own_commit():
@@ -74,7 +74,8 @@ def test_any_stop_before_the_commit_keeps_the_worktree():
 
 def test_every_current_finding_reaches_triage():
     loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
-    assert "every Medium-or-above finding of this review" in loop
+    assert "every finding of this review, Low included" in loop
+    assert "every Medium-or-above finding" not in loop
     assert "another reviewer" in _read(FEEDBACK / "reference" / "auto-triage.md")
 
 
@@ -91,3 +92,14 @@ def test_unattended_lint_is_what_the_repository_runs():
     assert "only when neither names any" in text
     loop = _read(ROOT / "skills" / "workflow-development" / "reference" / "peer-review-loop.md")
     assert "Stop if tests or lint failed" in loop
+
+
+def test_unattended_triage_handles_low_findings():
+    text = _read(FEEDBACK / "reference" / "auto-triage.md")
+    assert "Low included" in text
+    assert "Leave Low findings open" not in text
+
+
+def test_report_marks_fixes_no_review_has_seen():
+    loop = _read(DEVELOPMENT / "reference" / "peer-review-loop.md")
+    assert "not re-reviewed" in loop.split("## Report")[1]

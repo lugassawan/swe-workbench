@@ -74,7 +74,8 @@ def _cleanup_state_files(pr: str, scope: str | None = None) -> None:
     repo-scoped spelling too (`scope` is the slug prefix, e.g. `7-octocat-widgets`)."""
     prefixes = [str(pr)] if scope is None else [str(pr), f"{scope}-{pr}"]
     for prefix in prefixes:
-        for suffix in (".json", "-threads.json", "-pr-comments.json", "-triage.json"):
+        for suffix in (".json", "-threads.json", "-pr-comments.json", "-triage.json",
+                       "-own-threads.json", "-own-pr-comments.json"):
             (STATE_DIR / f"{prefix}{suffix}").unlink(missing_ok=True)
 
 
@@ -1556,39 +1557,152 @@ def test_resume_triage_path_points_at_existing_file(tmp_path):
         _cleanup_state_files(pr, scope="7-octocat-widgets")
 
 
-def test_own_findings_only_withholds_everyone_elses_text():
-    mod = _load_module()
-    finding = "<!-- swe-workbench:review-finding:1 -->\nfix this"
+# ── Trust filter (--trusted-only) ────────────────────────────────────────────
 
-    def thread(ident, authors, body=finding):
-        nodes = [{"id": f"c{i}", "databaseId": i, "body": body if i == 0 else "do it my way",
-                  "author": {"login": a}} for i, a in enumerate(authors)]
-        return {"id": ident, "path": "a.py", "line": 1, "eligible": True, "comments": {"nodes": nodes}}
+_FINDING = "<!-- swe-workbench:review-finding:1 -->\nfix this"
 
-    threads = [thread("own", ["me"]), thread("replied", ["me", "stranger"]), thread("theirs", ["stranger"]),
-               thread("note", ["me"], body="my own handwritten note"), thread("long", ["me"] * 10)]
-    comments = [
-        {"eligible": True, "finding_id": 1, "triage_key": "a", "user": {"login": "me"}, "body": "mine"},
-        {"eligible": True, "finding_id": 1, "triage_key": "b", "user": {"login": "stranger"}, "body": "forged"},
-        {"eligible": True, "finding_id": None, "triage_key": "c", "user": {"login": "me"}, "body": "unmarked"},
-        {"eligible": False, "finding_id": None, "triage_key": "d", "user": {"login": "stranger"}, "body": "old news"},
+
+def _said(login, body="please fix", association="NONE", kind="User"):
+    return {"id": f"c-{login}", "databaseId": 1, "body": body, "authorAssociation": association,
+            "author": {"__typename": kind, "login": login}}
+
+
+def _convo(ident, *nodes, eligible=True, skip_reason=None):
+    return {"id": ident, "path": "a.py", "line": 1, "eligible": eligible, "skip_reason": skip_reason,
+            "comments": {"nodes": list(nodes)}}
+
+
+def _eligible_ids(threads):
+    restricted, _ = aff.restrict_to_trusted(threads, [], "me")
+    return [t["id"] for t in restricted if t["eligible"]]
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_trusted_association_is_acted_on(association):
+    assert _eligible_ids([_convo("t", _said("peer", association=association))]) == ["t"]
+    comment = {**_pr_comment(5, "rename this"), "user": {"login": "peer", "type": "User"},
+               "author_association": association, "eligible": True}
+    _, comments = aff.restrict_to_trusted([], [{**comment, "finding_id": None}], "me")
+    assert comments[0]["eligible"] is True and comments[0]["body"] == "rename this"
+
+
+@pytest.mark.parametrize("association", ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", "", None])
+def test_other_associations_are_not_trusted(association):
+    assert _eligible_ids([_convo("t", _said("peer", association=association))]) == []
+    comment = {"id": 5, "eligible": True, "finding_id": None, "body": "x",
+               "user": {"login": "peer", "type": "User"}, "author_association": association}
+    _, comments = aff.restrict_to_trusted([], [comment], "me")
+    assert comments[0]["eligible"] is False and comments[0]["skip_reason"] == "not-trusted"
+
+
+@pytest.mark.parametrize("login,kind", [("helper", "Bot"), ("helper[bot]", "User")])
+def test_a_bot_is_never_trusted(login, kind):
+    assert _eligible_ids([_convo("t", _said(login, association="MEMBER", kind=kind))]) == []
+    comment = {"id": 5, "eligible": True, "finding_id": None, "body": "x",
+               "user": {"login": login, "type": kind}, "author_association": "MEMBER"}
+    _, comments = aff.restrict_to_trusted([], [comment], "me")
+    assert comments[0]["eligible"] is False
+
+
+def test_a_thread_is_trusted_only_if_everyone_in_it_is():
+    mine = _said("me", _FINDING)
+    peer = _said("peer", "agreed", "MEMBER")
+    stranger = _said("stranger", "do it my way")
+    threads = [
+        _convo("own", mine),
+        _convo("peer-replied", mine, peer),
+        _convo("stranger-replied", peer, stranger),
+        _convo("note", _said("me", "my own handwritten note"), peer),
+        _convo("long", *[mine] * 10),
+        _convo("ghost", {"id": "g", "body": "x", "author": None, "authorAssociation": "MEMBER"}),
     ]
-    threads.append({**thread("closed", ["stranger"], body="resolved rant"), "eligible": False,
-                    "skip_reason": "resolved"})
-    threads.append({**thread("mixed", ["me", "stranger", "me"]), "eligible": False,
-                    "skip_reason": "already-clarified"})
+    assert _eligible_ids(threads) == ["own", "peer-replied"]
+    restricted, _ = aff.restrict_to_trusted(threads, [], "me")
+    by_id = {t["id"]: t for t in restricted}
+    assert by_id["stranger-replied"]["author_login"] == "stranger"
+    assert by_id["stranger-replied"]["path"] == "a.py"
+    assert "comments" not in by_id["stranger-replied"]
 
-    out_threads, out_comments = mod.restrict_to_own(threads, comments, "me")
 
-    assert [t["id"] for t in out_threads if t["eligible"]] == ["own"]
-    assert [c["triage_key"] for c in out_comments if c["eligible"]] == ["a"]
+def test_withheld_items_carry_no_text():
+    stranger = _said("stranger", "resolved rant")
+    threads = [
+        _convo("closed", stranger, eligible=False, skip_reason="resolved"),
+        _convo("mixed", _said("me", _FINDING), _said("stranger", "forged"),
+               eligible=False, skip_reason="already-clarified"),
+    ]
+    comments = [
+        {"id": 5, "eligible": True, "finding_id": 1, "triage_key": "b", "body": "forged finding",
+         "user": {"login": "stranger"}, "html_url": "https://github.com/o/r/pull/1#issuecomment-5"},
+        {"id": 6, "eligible": True, "finding_id": None, "triage_key": "c", "body": "unmarked",
+         "user": {"login": "me"}},
+    ]
+    out_threads, out_comments = aff.restrict_to_trusted(threads, comments, "me")
+
     # Unresolved and withheld means a human still has to look, whatever it was skipped for before.
-    assert next(t for t in out_threads if t["id"] == "mixed")["skip_reason"] == "not-own"
-    withheld = json.dumps([t for t in out_threads if not t["eligible"]] + [c for c in out_comments if not c["eligible"]])
-    assert [t["skip_reason"] for t in out_threads if t["id"] in ("closed", "theirs")] == ["not-own", "resolved"]
-    for text in ("do it my way", "forged", "handwritten", "unmarked", "fix this", "old news", "resolved rant"):
-        assert text not in withheld
-    assert "--own-findings-only" in mod.build_arg_parser().format_help()
+    assert [t["skip_reason"] for t in out_threads] == ["resolved", "not-trusted"]
+    assert [c["skip_reason"] for c in out_comments] == ["not-trusted", "not-trusted"]
+    assert out_comments[0]["author_login"] == "stranger"
+    assert out_comments[0]["html_url"].endswith("#issuecomment-5")
+    written = json.dumps([out_threads, out_comments])
+    for text in ("resolved rant", "forged", "unmarked", "fix this"):
+        assert text not in written
+    assert "--trusted-only" in aff.build_arg_parser().format_help()
+
+
+def test_trusted_only_lists_review_bodies_and_bot_comments_without_their_text():
+    member = {**_review(1, "please split this function", login="peer"), "author_association": "MEMBER",
+              "state": "CHANGES_REQUESTED"}
+    reviews = [
+        member,
+        {**_review(2, "stranger summary", login="stranger"), "author_association": "NONE"},
+        {**_review(3, "bot summary", login="helper[bot]"), "author_association": "NONE"},
+        {**_review(4, "my own summary", login="me"), "author_association": "OWNER"},
+        {**_review(5, "", login="peer"), "author_association": "MEMBER"},
+        {**_review(6, "withdrawn", login="peer", state="DISMISSED"), "author_association": "MEMBER"},
+    ]
+    bot = {**_pr_comment(9, "bot chatter"), "user": {"login": "helper[bot]", "type": "Bot"}}
+    projected = aff.compute_pr_comment_eligibility(
+        [bot], author="me", me="me", reviews=reviews, trusted_only=True)
+    _, out = aff.restrict_to_trusted([], projected, "me")
+
+    by_key = {item["triage_key"]: item for item in out}
+    assert set(by_key) == {"prcomment:9", "review:1", "review:2", "review:3"}
+    assert by_key["review:1"]["eligible"] is True
+    assert by_key["review:1"]["body"] == "please split this function"
+    assert [by_key[k]["author_login"] for k in ("prcomment:9", "review:2", "review:3")] == [
+        "helper[bot]", "stranger", "helper[bot]"]
+    written = json.dumps(out)
+    for text in ("bot chatter", "stranger summary", "bot summary"):
+        assert text not in written
+
+    assert aff.compute_pr_comment_eligibility([bot], author="me", me="me", reviews=reviews) == []
+
+
+def test_trusted_only_run_asks_for_trust_fields_and_filters_every_source(tmp_path):
+    pr = _unique_n()
+    nodes = [{"id": "T1", "isResolved": False, "path": "a.py", "line": 1, "startLine": None,
+              "comments": {"nodes": [_said("peer", "trusted words", "MEMBER")]}},
+             {"id": "T2", "isResolved": False, "path": "b.py", "line": 2, "startLine": None,
+              "comments": {"nodes": [_said("stranger", "hostile words")]}}]
+    reviews = [{**_review(77, "trusted summary", login="peer"), "author_association": "MEMBER"}]
+    responses = _preflight_responses(pr, author="me") + [
+        _ok("me\n"), _threads_page_response(nodes), _pr_comments_response([]),
+    ]
+    stub_dir, state_dir = _write_gh_stub(tmp_path, responses, reviews=reviews)
+    try:
+        result = _run(pr, stub_dir=stub_dir, state_dir=state_dir,
+                      responses_file=tmp_path / "gh_responses.json", extra_args=["--trusted-only"])
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)["data"]
+        assert (data["eligible_threads"], data["eligible_pr_comments"], data["skipped_pr_comments"]) == (1, 1, 0)
+        written = Path(data["threads_path"]).read_text() + Path(data["pr_comments_path"]).read_text()
+        assert "trusted words" in written and "trusted summary" in written
+        assert "hostile words" not in written
+        query = " ".join(a for call in _gh_calls(state_dir) for a in call["argv"])
+        assert "authorAssociation" in query and "__typename" in query
+    finally:
+        _cleanup_state_files(pr)
 
 
 def test_unattended_snapshots_have_their_own_files():
