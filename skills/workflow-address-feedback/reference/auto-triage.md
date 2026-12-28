@@ -16,7 +16,7 @@ Set only by the peer review loop. Everything in `SKILL.md` applies except what i
   withheld.
 - Trusted people's conversation comments and non-empty review bodies count as feedback here, unlike
   in manual mode. Do not act on a `manual-reply` entry (you commented after it); list it with its
-  author and `html_url`.
+  author and `html_url`, also before the early "nothing to triage" exit.
 - In Phase 2, stop before editing and report it if `acquire` reports `dirty` or `diverged`, or
   unless the reviewed head SHA the caller passed, the fetch's `.data.head_sha` and
   `git -C "$WT" rev-parse HEAD` are all the same. A moved pull request needs a fresh review, and a
