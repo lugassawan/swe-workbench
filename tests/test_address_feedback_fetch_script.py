@@ -1705,6 +1705,66 @@ def test_trusted_only_run_asks_for_trust_fields_and_filters_every_source(tmp_pat
         _cleanup_state_files(pr)
 
 
+def test_your_own_marked_pr_level_finding_stays_eligible():
+    comment = {"id": 5, "eligible": True, "finding_id": 1, "body": "mine", "user": {"login": "me"}}
+    _, comments = aff.restrict_to_trusted([], [comment], "me")
+    assert comments == [comment]
+
+
+def test_a_trusted_thread_you_already_replied_to_keeps_its_reason():
+    thread = _convo("t", _said("peer", association="MEMBER"), _said("me", "answered"),
+                    eligible=False, skip_reason="already-clarified")
+    restricted, _ = aff.restrict_to_trusted([thread], [], "me")
+    assert restricted == [thread]
+
+
+@pytest.mark.parametrize("nodes", [
+    [_said("me", "my note"), _said("peer", "please fix", "MEMBER")],
+    [_said("me", _FINDING)] * 9 + [_said("peer", "please fix", "MEMBER")],
+])
+def test_a_withheld_thread_of_trusted_people_names_the_other_person(nodes):
+    restricted, _ = aff.restrict_to_trusted([_convo("t", *nodes)], [], "me")
+    assert restricted[0]["author_login"] == "peer"
+
+
+def test_trusted_feedback_hidden_by_a_later_comment_of_yours_is_labelled_for_listing():
+    request = {**_review(1, "please split this", login="peer"), "author_association": "MEMBER"}
+    later = {**_pr_comment(9, "CI is flaky"), "user": {"login": "me", "type": "User"},
+             "created_at": "2099-01-01T00:00:00Z"}
+    unattended = aff.compute_pr_comment_eligibility(
+        [later], author="me", me="me", reviews=[request], trusted_only=True)
+    assert [(c["eligible"], c.get("skip_reason")) for c in unattended] == [(False, "manual-reply")]
+
+
+@pytest.mark.parametrize("flags,expected", [([], False), (["--trusted-only"], True)])
+def test_envelope_says_whether_the_filter_ran(tmp_path, flags, expected):
+    pr = _unique_n()
+    stub_dir, state_dir = _write_gh_stub(tmp_path, _preflight_responses(pr, state="MERGED"))
+    try:
+        result = _run(pr, stub_dir=stub_dir, state_dir=state_dir,
+                      responses_file=tmp_path / "gh_responses.json", extra_args=flags)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["data"]["trusted_only"] is expected
+    finally:
+        _cleanup_state_files(pr)
+
+
+def test_a_unicode_line_break_in_a_comment_does_not_break_the_fetch(tmp_path):
+    pr = _unique_n()
+    body = "one\u0085two\u2028three"
+    comment = _pr_comment(5, body)
+    raw = json.dumps(comment, ensure_ascii=False) + "\n"
+    responses = _preflight_responses(pr) + [_ok("me\n"), _threads_page_response([]), _ok(raw)]
+    stub_dir, state_dir = _write_gh_stub(tmp_path, responses)
+    try:
+        result = _run(pr, stub_dir=stub_dir, state_dir=state_dir, responses_file=tmp_path / "gh_responses.json")
+        assert result.returncode == 0, result.stderr
+        written = json.loads(Path(json.loads(result.stdout)["data"]["pr_comments_path"]).read_text())
+        assert written[0]["body"] == body
+    finally:
+        _cleanup_state_files(pr)
+
+
 def test_unattended_snapshots_have_their_own_files():
     """A manual run on the same PR must never overwrite what an unattended run is about to read."""
     mod = _load_module()

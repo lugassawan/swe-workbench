@@ -26,7 +26,8 @@ At most three reviews. Keep the round number and the ledger in the workflow stat
    concern: some have no new thread of yours. Do this even when the review found nothing: the pass
    also picks up feedback from trusted people. Then record each item's path, concern, author,
    disposition and commit in the ledger.
-4. Stop if tests or lint failed, or a reply or resolve failed.
+4. Stop if tests or lint failed, or the pass hit any other stop: a failed commit or push, reply or
+   resolve.
 5. Stop if the pass fixed nothing Medium or above, or if this was the third review. A fix for
    someone else's feedback counts as Medium or above. The cap limits reviews, not fixes, so it is
    checked after fixing. No review has seen the commits of this last pass: mark them not

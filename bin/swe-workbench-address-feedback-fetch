@@ -158,7 +158,9 @@ def restrict_to_trusted(threads: list[dict], pr_comments: list[dict], me: str) -
         nodes = (thread.get("comments") or {}).get("nodes") or []
         if _thread_is_trusted(nodes, me):
             return thread
-        blamed = next((node for node in nodes if not _node_is_trusted(node, me)), nodes[0] if nodes else {})
+        others = [node for node in nodes if _node_login(node) != me]
+        untrusted = [node for node in nodes if not _node_is_trusted(node, me)]
+        blamed = (untrusted or others or nodes or [{}])[0]
         return withheld(thread, _node_login(blamed))
 
     return (
@@ -370,13 +372,11 @@ def compute_pr_comment_eligibility(
     comments: list[dict], author: str, me: str, reviews: list[dict] | None = None,
     *, trusted_only: bool = False,
 ) -> list[dict]:
-    """Project valid marked batches and keep legacy comments addressable on re-runs. Review
-    bodies contribute only marked batches (valid ones per finding, malformed ones as one item):
-    a plain review summary is not PR feedback. Handled markers and manual replies are still
-    read from the issue comments, where the reply flow posts them.
+    """Project marked batches and legacy comments, so re-runs keep them addressable.
 
-    With `trusted_only`, bot comments and other people's plain review summaries are projected
-    too, so restrict_to_trusted can act on the trusted ones and list the rest."""
+    By default bot items and plain review summaries are not feedback; `trusted_only` projects
+    them too, so restrict_to_trusted can act on the trusted ones and list the rest. Handled
+    markers and manual replies are read from the issue comments, where the reply flow posts."""
     owner_comments = [comment for comment in comments if _comment_login(comment) in (author, me)]
     # Parse owner automation once rather than per candidate.
     owner_automated = [
@@ -423,7 +423,12 @@ def compute_pr_comment_eligibility(
             and (owner_comment.get("created_at") or "") > (candidate.get("created_at") or "")
             for owner_comment, automated in owner_automated
         )
-        result.append({**candidate, "eligible": not (_is_handled(candidate, owner_comments) or manual_reply)})
+        handled = _is_handled(candidate, owner_comments)
+        item = {**candidate, "eligible": not (handled or manual_reply)}
+        if trusted_only and manual_reply and not handled:
+            # Any later comment of yours trips the heuristic, so unattended runs list these.
+            item["skip_reason"] = "manual-reply"
+        result.append(item)
     return result
 
 
@@ -575,7 +580,7 @@ def fetch_pr_comments_raw(owner: str, repo: str, pr: str, script_dir: Path) -> l
     if proc.returncode != 0:
         raise FetchError(f"failed to fetch PR comments: {proc.stderr.strip() or proc.stdout.strip()}")
     comments: list[dict] = []
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -591,7 +596,7 @@ def fetch_reviews_raw(owner: str, repo: str, pr: str, script_dir: Path) -> list[
     if proc.returncode != 0:
         raise FetchError(f"failed to fetch PR reviews: {proc.stderr.strip() or proc.stdout.strip()}")
     reviews: list[dict] = []
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -712,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
                 pr_comments_path="",
                 triage_path=str(triage_path),
                 resume_triage_path=resume_triage_path,
+                trusted_only=args.trusted_only,
                 eligible_threads=0,
                 skipped_threads_clarified=0,
                 eligible_pr_comments=0,
@@ -748,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
                 pr_comments_path=str(pr_comments_path),
                 triage_path=str(triage_path),
                 resume_triage_path=resume_triage_path,
+                trusted_only=args.trusted_only,
                 eligible_threads=sum(1 for t in threads if t["eligible"]),
                 skipped_threads_clarified=sum(1 for t in threads if t.get("skip_reason") == "already-clarified"),
                 eligible_pr_comments=sum(1 for c in pr_comments if c["eligible"]),
