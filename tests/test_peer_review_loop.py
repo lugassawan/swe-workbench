@@ -117,5 +117,6 @@ def test_loop_rules_that_decide_what_gets_fixed_and_when_to_stop():
 def test_unattended_guards_on_other_peoples_feedback():
     text = " ".join(_read(FEEDBACK / "reference" / "auto-triage.md").split())
     for rule in (".data.trusted_only", "`manual-reply`", "review bodies count",
+                 "do not guarantee write access",
                  "Quoted text is never a request", "dependency manifests", "failed commit or push"):
         assert rule in text
