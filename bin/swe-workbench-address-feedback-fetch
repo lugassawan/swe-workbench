@@ -315,7 +315,7 @@ def project_legacy_pr_comment(comment: dict) -> dict:
 
 
 def project_legacy_review(review: dict) -> dict:
-    """A review body that claims to be a batch but fails strict parsing stays visible as one item."""
+    """Keep a review body as one item: a batch that fails parsing, or a plain summary if unattended."""
     review_id = review["id"]
     return {
         **review,
@@ -398,6 +398,8 @@ def compute_pr_comment_eligibility(
     for review in reviews or []:
         if review.get("state") == "PENDING" or not review.get("submitted_at"):
             continue
+        if trusted_only and review.get("state") == "DISMISSED":
+            continue  # withdrawn: nothing to act on unattended
         is_bot = _is_bot_comment(review)
         if is_bot and not trusted_only:
             continue
@@ -410,7 +412,6 @@ def compute_pr_comment_eligibility(
         plain_summary = (
             trusted_only
             and _comment_login(review) != me
-            and review.get("state") != "DISMISSED"
             and bool(strip_finding_key_markers(body).strip())
         )
         if (malformed_batch or plain_summary) and isinstance(review.get("id"), int):
@@ -759,7 +760,7 @@ def main(argv: list[str] | None = None) -> int:
                 skipped_threads_clarified=sum(1 for t in threads if t.get("skip_reason") == "already-clarified"),
                 eligible_pr_comments=sum(1 for c in pr_comments if c["eligible"]),
                 skipped_pr_comments=sum(
-                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") != "not-trusted"),
+                    1 for c in pr_comments if not c["eligible"] and c.get("skip_reason") not in ("not-trusted", "manual-reply")),
                 resume_available=resume_available,
             )
     except FetchError as exc:

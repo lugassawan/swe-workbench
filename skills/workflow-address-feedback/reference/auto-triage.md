@@ -14,7 +14,8 @@ Set only by the peer review loop. Everything in `SKILL.md` applies except what i
   threads too. Do both at the end, and also before the early "nothing to triage" exit, so feedback
   from others is never reported as none.
 - Do not invoke `swe-workbench:ticket-context`, here or through `swe-workbench:workflow-commit-and-pr`: it reads
-  issue comments from every author, which the filter never sees.
+  issue comments from every author, which the filter never sees. Do not open issues, pull requests
+  or links that feedback refers to either; ask the owner.
 - Stop before reading either snapshot unless `.data.trusted_only` is `true`: without it, nothing was
   withheld.
 - Trusted people's conversation comments and non-empty review bodies count as feedback here, unlike

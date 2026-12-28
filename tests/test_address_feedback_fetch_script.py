@@ -1767,6 +1767,32 @@ def test_a_unicode_line_break_in_a_comment_does_not_break_the_fetch(tmp_path):
         _cleanup_state_files(pr)
 
 
+def test_a_dismissed_review_batch_is_withdrawn_in_unattended_runs_only():
+    batch = _review_body_batch("summary", (1, "withdrawn finding"))
+    review = {**_review(1, batch, login="peer", state="DISMISSED"), "author_association": "MEMBER"}
+    project = aff.compute_pr_comment_eligibility
+    assert project([], author="me", me="me", reviews=[review], trusted_only=True) == []
+    assert len(project([], author="me", me="me", reviews=[review])) == 1
+
+
+def test_a_manual_reply_entry_is_not_counted_as_handled(tmp_path):
+    pr = _unique_n()
+    request = {**_review(77, "please split this", login="peer"), "author_association": "MEMBER"}
+    later = {**_pr_comment(9, "CI is flaky"), "user": {"login": "me", "type": "User"},
+             "created_at": "2099-01-01T00:00:00Z"}
+    responses = _preflight_responses(pr, author="me") + [
+        _ok("me\n"), _threads_page_response([]), _pr_comments_response([later]),
+    ]
+    stub_dir, state_dir = _write_gh_stub(tmp_path, responses, reviews=[request])
+    try:
+        result = _run(pr, stub_dir=stub_dir, state_dir=state_dir,
+                      responses_file=tmp_path / "gh_responses.json", extra_args=["--trusted-only"])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["data"]["skipped_pr_comments"] == 0
+    finally:
+        _cleanup_state_files(pr)
+
+
 def test_unattended_snapshots_have_their_own_files():
     """A manual run on the same PR must never overwrite what an unattended run is about to read."""
     mod = _load_module()
