@@ -238,3 +238,12 @@ def test_step_6_maps_category():
     text = SKILL_MD.read_text()
     step_6 = text[text.index("### Step 6"):]
     assert "`category`" in step_6
+
+
+def test_dispatch_counts_missing_behaviour_as_in_diff():
+    """The dispatch prompt must not override the contract's rule with `+` lines only."""
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "claims or needs but does not contain" in step_4
+    step_6 = text[text.index("### Step 6"):]
+    assert "no `+` line anchors `pr-level`" in step_6
