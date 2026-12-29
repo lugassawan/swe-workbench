@@ -1,11 +1,11 @@
 ---
-description: Review the current git diff — auditor selected by --mode (general, security, a11y, deps, perf, tests, contributor-trust, ux) or auto-inferred from the diff when omitted. Pass a PR number to review a specific PR; use --check-followup <N> to re-check a PR after the owner has addressed feedback.
+description: Review the current git diff — auditor selected by --mode (general, security, a11y, deps, perf, tests, contributor-trust, ux) or the general reviewer when omitted, with deeper specialist passes suggested from the diff. Pass a PR number to review a specific PR; use --check-followup <N> to re-check a PR after the owner has addressed feedback.
 argument-hint: "[--mode <general|security|a11y|deps|perf|tests|contributor-trust|ux>] [PR number — optional] [--check-followup <PR number>]"
 ---
 
 Review code with senior-engineer depth. Two dimensions — fully orthogonal:
 
-- **Auditor axis (`--mode`):** which specialist reviews the diff (general / security / accessibility / dependency / performance / tests / contributor-trust). Auto-inferred from the diff when omitted.
+- **Auditor axis (`--mode`):** which specialist reviews the diff (general / security / accessibility / dependency / performance / tests / contributor-trust). The general reviewer when omitted.
 - **Diff-source axis:** local working-tree diff vs. PR diff. Determined by the remaining arguments after `--mode` is stripped.
 
 ## Step 1 — Argument resolution
@@ -46,24 +46,27 @@ Parse `$ARGUMENTS` left-to-right:
 **If `--mode` was provided:** use the normalized mode from Step 1. Print:
 > `Mode: <normalized-mode> (explicit)`
 
-**If `--mode` was omitted:** obtain the changed-file list from the **resolved diff source** (not the local working tree):
+**If `--mode` was omitted:** it always resolves to `general`, in PR and local-diff mode alike. To suggest deeper passes, obtain the changed-file list from the **resolved diff source** (not the local working tree):
 - PR mode: `gh pr diff <N> --name-only`
 - Local-diff mode: `git diff --name-only` (unstaged → staged → `origin/main...HEAD` cascade)
 
-Apply these inference rules **in precedence order** (first match wins; ties resolve to the earlier rule). For rules that inspect diff content (3, 4), read the full diff from the same source (`gh pr diff <N>` or the local-diff cascade):
+Apply these inference rules **in precedence order** and report every match. For rules that inspect diff content (3, 4), read the full diff from the same source (`gh pr diff <N>` or the local-diff cascade):
 
 1. **dependency** — ALL changed files are manifest or lockfiles: `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `go.mod`, `go.sum`, `requirements*.txt`, `pyproject.toml`, `poetry.lock`, `uv.lock`, `yarn.lock`, `pnpm-lock.yaml`.
 2. **security** — diff touches secret-handling, auth, or input-parsing surfaces: paths matching `**/auth*`, `**/security*`, `**/middleware*`, `**/sessions*`, `**/.env*`, `**/secrets*`, `**/parsers/**`, `**/serializers/**`.
 3. **accessibility** — ALL changed files are frontend surfaces (`*.jsx`, `*.tsx`, `*.html`, `*.css`, `*.svelte`, `*.vue`) AND the diff content includes interactive markup (`<button`, `<input`, `<a `, `<form`, `<dialog`, `role=`, `aria-`).
 4. **performance** — diff touches perf-sensitive hot-path globs (`**/cache/**`, `**/queries/**`, `**/db/**`, `**/index*`, `**/search*`) AND the diff is small (< 200 lines changed).
-5. **general** — fallthrough when none of the above match.
+5. **general** — what always runs; a match above never replaces it.
 
-> **Note:** `tests`, `contributor-trust`, and `ux` are intentionally absent from auto-inference — all must be requested explicitly. `tests` rationale: test files are also valid targets for general review, so auto-routing would suppress the full-spectrum `swe-workbench:reviewer` on test-only diffs. `contributor-trust` rationale: author signal and pattern-risk checks only make sense on PRs from external contributors; auto-firing on local diffs would add noise with no signal. `ux` rationale: UX-only diffs are rare and subjective; the caller must opt in deliberately to avoid noisy UX reports on backend-only changes.
+> **Note:** `tests`, `contributor-trust`, and `ux` are intentionally never suggested — all must be requested explicitly. `tests` rationale: test files are also valid targets for general review, and the general reviewer already applies its Tests lens to them. `contributor-trust` rationale: author signal and pattern-risk checks only make sense on PRs from external contributors; suggesting it on local diffs would add noise with no signal. `ux` rationale: UX-only diffs are rare and subjective; the caller must opt in deliberately to avoid noisy UX reports on backend-only changes; the general reviewer's UX lens still applies.
 
 Print exactly:
-> `Inferred mode: <mode> — reason: <one-sentence justification>`
+> `Inferred mode: general — reason: <one-sentence justification>`
 
-The user can override any inferred mode by re-invoking with an explicit `--mode`.
+Then one line for each matching rule 1–4, and nothing when none match:
+> `Deeper pass available: --mode <mode> — <reason>`
+
+A suggested pass runs only when the user re-invokes with that explicit `--mode`.
 
 ## Local-diff mode
 
@@ -78,7 +81,7 @@ The user can override any inferred mode by re-invoking with an explicit `--mode`
    - **High** — correctness bugs, broken contracts, missing auth/validation.
    - **Medium** — design smells, SOLID violations, maintainability risks.
    - **Low** — naming, minor clarity.
-5. Each finding uses: `Severity | File:Line | Issue | Why it matters | Suggested fix`.
+5. Each finding uses: `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` (a specialist with its own columns keeps them).
 6. Close with a short section summary: correctness bugs, security issues, design smells, test gaps.
 
 Ground judgements in SOLID and Clean Architecture principles. Do not nitpick formatting — that is the linter's job.
@@ -123,7 +126,7 @@ If the PR number was obtained via auto-detect (user replied `yes` to the prompt 
    ```
 
    Substitute the real PR number for `<N>`. On **Skip** (or any other answer), stop — no posting; reap this sub-flow's own `$JSON` via `swe-workbench-clean-state-files` and `$RUN_DIR` via `swe-workbench-reap-run-dir`, then tear down the worktree via `eval "$(swe-workbench-pr-review-worktree release --mode "$MODE" --pr "$PR" --intent declined)"` — this is a clean exit, not an aborted-mid-scan state, so unlike the auditor-error branch above (or `swe-workbench:workflow-pr-review` Step 5's abort case) the worktree is removed, not preserved for inspection.
-5. **On `Post`:** normalize the auditor's documented finding rows into `FINDINGS[]` — `severity`, `issue`, `why`, `fix` from the `Severity`, `Issue`, `Why it matters`, `Suggested fix` columns of every row — never a pre-composed `body`; the posting script renders the comment layout. Map an extra `Category` column (e.g. `swe-workbench:test-reviewer`'s) to `category`, not into the text. `swe-workbench:dependency-auditor` rows (`Severity | Manifest | Package@Version | Signal | Recommended action`) map to `issue` = `` `<Package@Version>` in <Manifest> ``, `why` = `Signal`, `fix` = `Recommended action`. For any other auditor whose columns differ, map the closest columns onto `issue`/`why`/`fix` (e.g. a hotspot table: `issue` = the hotspot, `why` = its evidence, `fix` = the recommended pattern) — never fall back to a `body`. `path`/`line` from `File:Line` when present; on a `pr-level` row omit them unless `File:Line` is a single `path:<integer>` (a range, `N/A`, or a blank must be omitted, not passed — a malformed value rejects the whole batch). Set `anchor=inline` when a `File:Line` exists AND the line falls on a `+` line (not a context line) in `git -C "$WT" diff "origin/$BASE"...HEAD`; `anchor=pr-level` otherwise — `swe-workbench:dependency-auditor` rows have no `File:Line` and always anchor `pr-level`. Derive `DECISION`: at least one row with `severity ∈ {Critical, High}` → `COMMENT`; otherwise `APPROVE` (no footer to parse — these auditors don't emit one; this mirrors the general reviewer's own APPROVE-unless-Critical/High convention rather than flipping to `COMMENT` on any finding regardless of severity). Invoke `swe-workbench:workflow-pr-review-post` with:
+5. **On `Post`:** normalize the auditor's documented finding rows into `FINDINGS[]` — `severity`, `issue`, `why`, `fix` from the `Severity`, `Issue`, `Why it matters`, `Suggested fix` columns of every row — never a pre-composed `body`; the posting script renders the comment layout. Map an extra `Category` column (e.g. `swe-workbench:test-reviewer`'s) to `category`, not into the text; when a specialist row has none, set `category` from the mode (`Security`, `Accessibility`, `Dependencies`, `Performance`, `Tests`, `UX`). `swe-workbench:dependency-auditor` rows (`Severity | Manifest | Package@Version | Signal | Recommended action`) map to `issue` = `` `<Package@Version>` in <Manifest> ``, `why` = `Signal`, `fix` = `Recommended action`. For any other auditor whose columns differ, map the closest columns onto `issue`/`why`/`fix` (e.g. a hotspot table: `issue` = the hotspot, `why` = its evidence, `fix` = the recommended pattern) — never fall back to a `body`. `path`/`line` from `File:Line` when present; on a `pr-level` row omit them unless `File:Line` is a single `path:<integer>` (a range, `N/A`, or a blank must be omitted, not passed — a malformed value rejects the whole batch). Set `anchor=inline` when a `File:Line` exists AND the line falls on a `+` line (not a context line) in `git -C "$WT" diff "origin/$BASE"...HEAD`; `anchor=pr-level` otherwise — `swe-workbench:dependency-auditor` rows have no `File:Line` and always anchor `pr-level`. Derive `DECISION`: at least one row with `severity ∈ {Critical, High}` → `COMMENT`; otherwise `APPROVE` (no footer to parse — these auditors don't emit one; this mirrors the general reviewer's own APPROVE-unless-Critical/High convention rather than flipping to `COMMENT` on any finding regardless of severity). Invoke `swe-workbench:workflow-pr-review-post` with:
    - `PR`, `OWNER`, `REPO`, `HEAD_SHA`, `BASE`, `CURRENT_USER`, `AUTHOR_LOGIN`, `SCOPE_SLUG` — from Step 1 (`SCOPE_SLUG` names the core's retry file).
    - `DECISION` — as derived above.
    - `BLOCKING_SCOPE` — intentionally omitted; specialist auditors don't classify in-diff vs out-of-diff, so it falls back to the core's `IN-DIFF` fail-safe default and the diff-scoping flip never fires for specialist-mode reviews (unlike `swe-workbench:workflow-pr-review` in either mode, which does set it from the reviewer agent's own classification).

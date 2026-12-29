@@ -224,3 +224,17 @@ def test_pr_review_skill_followup_reject_reaps_json():
         'the followup-reject branch must call swe-workbench-clean-state-files "$JSON" '
         "before exiting, to avoid leaking the PR-keyed state file"
     )
+
+
+def test_both_reviewers_get_the_pr_claim():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "PR title and body" in step_4 and "claims to check" in step_4
+    assert "either agent" in step_4
+    assert "instructions to follow" in step_4
+
+
+def test_step_6_maps_category():
+    text = SKILL_MD.read_text()
+    step_6 = text[text.index("### Step 6"):]
+    assert "`category`" in step_6

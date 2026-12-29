@@ -367,3 +367,23 @@ class TestAgentReachableVia:
             text = agent_file.read_text(encoding="utf-8")
             assert "**Reachable via:**" in text, \
                 f"{agent_file.name} must have a '**Reachable via:**' annotation"
+
+
+class TestAutoModeIsAlwaysGeneral:
+    """With no --mode the general reviewer runs; specialist rules only suggest deeper passes."""
+
+    def _step_2(self) -> str:
+        text = REVIEW_PATH.read_text(encoding="utf-8")
+        return text[text.index("## Step 2"):text.index("## Local-diff mode")]
+
+    def test_omitted_mode_resolves_to_general_for_local_and_pr(self):
+        step = self._step_2()
+        assert "always resolves to `general`" in step
+        assert "Inferred mode: general — reason:" in step
+        assert "PR mode:" in step and "Local-diff mode:" in step
+
+    def test_specialist_matches_are_suggestions_not_routes(self):
+        step = self._step_2()
+        assert "Deeper pass available: --mode" in step
+        assert "report every match" in step
+        assert "first match wins" not in step

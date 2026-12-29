@@ -1522,9 +1522,26 @@ def test_render_pr_level_without_location():
 def test_render_with_category_precedes_location():
     row = _row(anchor="pr-level", category="Correctness")
     assert prs.render_finding(row, pr_level=True).splitlines()[0] == (
-        "**High** · Correctness · `src.py:2` — issue on line2"
+        "**High** · 🐛 Correctness · `src.py:2` — issue on line2"
     )
-    assert prs.render_finding(row, pr_level=False).splitlines()[0] == "**High** · Correctness — issue on line2"
+    assert prs.render_finding(row, pr_level=False).splitlines()[0] == "**High** · 🐛 Correctness — issue on line2"
+
+
+@pytest.mark.parametrize("category", ["Security", "security", "SECURITY"])
+def test_render_known_category_gets_its_icon_case_insensitively(category):
+    headline = prs.render_finding(_row(category=category), pr_level=False).splitlines()[0]
+    assert headline == f"**High** · 🔒 {category} — issue on line2"
+
+
+def test_render_unknown_category_has_no_icon():
+    headline = prs.render_finding(_row(category="Style"), pr_level=False).splitlines()[0]
+    assert headline == "**High** · Style — issue on line2"
+
+
+def test_icon_does_not_change_key_or_dedup_text():
+    with_icon, without = _row(category="Dead code"), _row()
+    assert prs.finding_key(with_icon, "x") == prs.finding_key(without, "x")
+    assert prs.dedup_text(prs.render_finding(with_icon, False)) == prs.dedup_text(prs.render_finding(without, False))
 
 
 def test_render_paragraphs_are_blank_line_separated():
@@ -2145,7 +2162,7 @@ def test_row_demoted_on_422_retry_renders_pr_level_with_location_in_the_body(tmp
     assert "comments" in first and "comments" not in retry
     assert retry["body"].endswith(
         "<!-- swe-workbench:review-finding:1 -->\n"
-        "**High** · Correctness · `src.py:2` — issue on line2\n\n**Why it matters:** why\n\n**Suggested fix:** fix\n"
+        "**High** · 🐛 Correctness · `src.py:2` — issue on line2\n\n**Why it matters:** why\n\n**Suggested fix:** fix\n"
         + _key_line(_row(category="Correctness"), "line2")
     )
 

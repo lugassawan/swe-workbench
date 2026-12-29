@@ -1,0 +1,84 @@
+"""The reviewers' lens list and the posting script's category icons must not drift apart."""
+
+import re
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+CONTRACT = (ROOT / "shared" / "agents" / "review-contract.md").read_text(encoding="utf-8")
+
+ALWAYS = {"Correctness", "Security", "Design", "Tests", "Comments", "Intent"}
+TRIGGERED = {
+    "Performance", "Resiliency", "API", "Data", "Observability",
+    "Accessibility", "UX", "i18n", "Dependencies", "Cost",
+}
+BACKSTOPS = {"Docs", "Dead code"}
+ALL_CATEGORIES = ALWAYS | TRIGGERED | BACKSTOPS
+
+
+def _lenses_section() -> str:
+    match = re.search(r"^## Lenses\n(.*?)(?=^## )", CONTRACT, re.MULTILINE | re.DOTALL)
+    assert match, "review contract must have a ## Lenses section"
+    return match.group(1)
+
+
+def _script_icons() -> dict:
+    path = ROOT / "bin" / "swe-workbench-pr-review-submit"
+    loader = SourceFileLoader("pr_review_submit_icons", str(path))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    sys.modules[loader.name] = module  # @dataclass looks its module up here
+    loader.exec_module(module)
+    return module._CATEGORY_ICONS
+
+
+def test_finding_row_carries_a_category():
+    assert "`Severity | File:Line | Category | Issue | Why it matters | Suggested fix`" in CONTRACT
+
+
+def test_every_review_and_triggered_lenses_are_listed():
+    section = _lenses_section()
+    assert set(re.findall(r"^- \*\*([^*]+)\*\*", section, re.MULTILINE)) == ALWAYS
+    rows = re.findall(r"^\| ([^|]+?) \|", section, re.MULTILINE)
+    assert set(rows) - {"Category"} == TRIGGERED
+
+
+def test_backstop_steps_name_their_category():
+    section = _lenses_section()
+    for name in BACKSTOPS:
+        assert f"`{name}`" in section
+
+
+def test_every_contract_category_has_an_icon():
+    assert set(_script_icons()) == {name.casefold() for name in ALL_CATEGORIES}
+
+
+def test_missing_behaviour_findings_block_the_review():
+    """An out-of-diff classification would let the posting script approve over the finding."""
+    assert "does not contain (Intent, missing tests) is in-diff" in CONTRACT
+
+
+def test_steps_9_to_11_name_their_category():
+    assert "category `Comments`" in CONTRACT
+    assert "category `Docs`" in CONTRACT
+    assert "Label every finding from this step `Dead code`" in CONTRACT
+
+
+@pytest.mark.parametrize("agent", ["reviewer", "peer-reviewer"])
+def test_lens_skills_are_preloaded_unless_marked_on_demand(agent):
+    text = (ROOT / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+    preloads = set(re.findall(r"^  - (swe-workbench:principle-[a-z-]+)$", text.split("\n---\n")[0], re.MULTILINE))
+    for row in re.findall(r"^\| .+ \|$", _lenses_section(), re.MULTILINE):
+        cell = row.rsplit("|", 2)[1]
+        for skill in re.findall(r"`(swe-workbench:principle-[a-z-]+)`", cell):
+            assert (skill in preloads) != ("(on demand)" in cell), (agent, skill)
+
+
+def test_specialist_mode_categories_are_known():
+    command = (ROOT / "commands" / "review.md").read_text(encoding="utf-8")
+    mapping = re.search(r"set `category` from the mode \(([^)]+)\)", command)
+    assert mapping
+    assert set(re.findall(r"`([^`]+)`", mapping.group(1))) <= ALL_CATEGORIES
