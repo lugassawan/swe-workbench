@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from test_dead_code_scan_script import _find, _load_module, _scan, _write
+import pytest
+
+from test_dead_code_scan_script import _find, _load_module, _run, _scan, _write
 
 MODULE = _load_module()
 
@@ -189,3 +191,170 @@ def test_jvm_files_leave_python_rows_identical(tmp_path):
     _, after = _scan(tmp_path)
     python_rows = [r for r in after["data"]["candidates"] if r["path"].endswith(".py")]
     assert python_rows == before["data"]["candidates"]
+
+
+# ── Classification ───────────────────────────────────────────────────────────
+
+
+def _rows(tmp_path, files):
+    for rel, text in files.items():
+        _write(tmp_path, rel, text)
+    _, envelope = _scan(tmp_path)
+    return {r["symbol"]: r for r in envelope["data"]["candidates"]}
+
+
+def _keep(rows):
+    return {name: row["keep_class"] for name, row in rows.items()}
+
+
+def test_java_structural_safe_keeps(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/A.java": """class A {
+    private String name;
+    private boolean active;
+    String getName() { return name; }
+    void setName(String n) { this.name = n; }
+    boolean isActive() { return active; }
+    String getComputed() { return "x"; }
+    @Override public int hashCode() { return 1; }
+    private void readObject(java.io.ObjectInputStream in) {}
+    Object readResolve() { return this; }
+}
+"""})
+    assert _keep(rows) == {
+        "A": "candidate", "getComputed": "candidate", "getName": "safe-keep", "setName": "safe-keep",
+        "isActive": "safe-keep", "hashCode": "safe-keep", "readObject": "safe-keep", "readResolve": "safe-keep",
+    }
+
+
+def test_kotlin_override_operator_and_jvm_name_are_kept(tmp_path):
+    rows = _rows(tmp_path, {"src/main/kotlin/a.kt": """class V {
+    override fun toString() = ""
+    operator fun plus(o: V) = o
+}
+@JvmName("renamed")
+fun original() = 1
+@Suppress("unused")
+fun dead() = 2
+"""})
+    assert _keep(rows) == {
+        "V": "candidate", "toString": "safe-keep", "plus": "safe-keep", "original": "safe-keep", "dead": "candidate",
+    }
+
+
+def test_types_holding_main_or_a_registered_member_are_kept(tmp_path):
+    rows = _rows(tmp_path, {
+        "src/main/java/App.java": "class App { public static void main(String[] a) {} }\n",
+        "src/main/java/Jobs.java": "class Jobs { @Scheduled void tick() {} }\n",
+        "src/main/java/Props.java": "class Props { @Value(\"x\") private String url; }\n",
+        "src/main/kotlin/Boot.kt": "class Boot { companion object { @JvmStatic fun main(a: Array<String>) {} } }\n",
+        "src/main/java/Equal.java": "class Equal { @Override public String toString() { return \"\"; } }\n",
+    })
+    for name in ("App", "Jobs", "Props", "Boot"):
+        assert rows[name]["keep_class"] == "safe-keep", name
+    assert rows["Equal"]["keep_class"] == "candidate"
+
+
+def test_unused_class_with_constructor_and_logger_is_reported(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/Stale.java": """class Stale {
+    private static final Logger log = LoggerFactory.getLogger(Stale.class);
+    Stale() {}
+    static Stale create() { return new Stale(); }
+}
+"""})
+    assert rows["Stale"]["keep_class"] == "candidate"
+
+
+def test_type_named_elsewhere_in_its_file_is_used(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/A.java": "class A { B b; }\nclass B {}\n"})
+    assert "B" not in rows and "A" in rows
+
+
+def test_overload_declarations_are_not_uses_and_require_is_not_dynamic(tmp_path):
+    rows = _rows(tmp_path, {
+        "src/main/kotlin/a.kt": "fun load(a: Int) = a\nfun load(a: String) = a\nfun guard() {}\n",
+        "src/main/kotlin/b.kt": 'val x = require(true) { "guard" }\n',
+    })
+    assert rows["load"]["keep_class"] == "candidate"
+    assert rows.get("guard") is None  # named in a string: counted as a use
+
+
+# ── Published libraries ──────────────────────────────────────────────────────
+
+LIB = "package x;\npublic class Api {}\n"
+
+
+def _api_class(tmp_path, build_files, source=LIB, path="lib/src/main/java/x/Api.java"):
+    return _rows(tmp_path, {**build_files, path: source})["Api"]
+
+
+@pytest.mark.parametrize("build_files", [
+    {"lib/build.gradle": "plugins {\n    id 'java-library'\n    id 'maven-publish'\n}\n"},
+    {"lib/build.gradle.kts": "plugins {\n    `maven-publish`\n}\n"},
+    {"lib/build.gradle.kts": 'plugins {\n    id("com.vanniktech.maven.publish") version "1"\n}\n'},
+    {"pom.xml": "<project><distributionManagement/></project>", "lib/pom.xml": "<project/>"},
+    {"lib/pom.xml": "<project><artifactId>central-publishing-maven-plugin</artifactId></project>"},
+    {"buildSrc/src/main/kotlin/c.gradle.kts": "plugins { `maven-publish` }\n", "lib/build.gradle.kts": ""},
+], ids=["groovy", "kotlin-dsl", "vanniktech", "pom-ancestor", "central", "buildSrc"])
+def test_public_class_in_a_published_library_is_exported_api(tmp_path, build_files):
+    row = _api_class(tmp_path, build_files)
+    assert (row["keep_class"], row["keep_reason"]) == ("safe-keep", "exported API")
+
+
+@pytest.mark.parametrize("build_files", [
+    {},
+    {"lib/build.gradle": "plugins { id 'java-library' }\n"},
+    {"lib/build.gradle": "// id 'maven-publish'\n"},
+    {"lib/pom.xml": "<project><!-- <distributionManagement/> --></project>"},
+    {"pom.xml": "<project><distributionManagement/></project>",
+     "lib/pom.xml": "<project><packaging>war</packaging></project>"},
+    {"build.gradle": "subprojects { apply plugin: 'maven-publish' }\n",
+     "lib/build.gradle": "plugins {\n    id 'org.springframework.boot'\n}\n"},
+    {"build.gradle.kts": "plugins { `maven-publish` }\n", "lib/build.gradle.kts": "plugins {\n    application\n}\n"},
+], ids=["no-build", "java-library", "commented", "xml-comment", "war", "spring-boot", "application"])
+def test_public_class_in_an_application_is_a_candidate(tmp_path, build_files):
+    assert _api_class(tmp_path, build_files)["keep_class"] == "candidate"
+
+
+@pytest.mark.parametrize("path, source", [
+    ("lib/src/main/java/x/Api.java", "class Api {}\n"),
+    ("lib/src/main/kotlin/x/Api.kt", "internal class Api\n"),
+])
+def test_non_public_types_in_a_library_are_still_candidates(tmp_path, path, source):
+    row = _api_class(tmp_path, {"lib/build.gradle": "plugins { id 'maven-publish' }\n"}, source, path)
+    assert row["keep_class"] == "candidate"
+
+
+def test_library_detection_holds_in_diff_mode(tmp_path):
+    _write(tmp_path, "build.gradle", "plugins { id 'maven-publish' }\n")
+    _write(tmp_path, "src/main/java/x/Api.java", LIB)
+    diff = "--- /dev/null\n+++ b/src/main/java/x/Api.java\n@@ -0,0 +1,2 @@\n+package x;\n+public class Api {}\n"
+    patch = _write(tmp_path, "change.diff", diff)
+    _, envelope = _scan(tmp_path, "--diff-from", str(patch))
+    assert _find(envelope["data"]["candidates"], "Api")["keep_class"] == "safe-keep"
+
+
+# ── Hostile input ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("src/A.kt", 'val s = "' + "${a}" * 40),
+    ("src/A.kt", "/*" * 40_000),
+    ("src/A.java", 'String s = "' + "${a}" * 40),
+    ("lib/build.gradle", "/*\n" * 40_000 + "<!--" * 40_000),
+    ("lib/build.gradle", "id" + " " * 40_000 + "\n" * 40_000),
+], ids=["kotlin-template", "kotlin-comment", "java-string", "build-comments", "build-whitespace"])
+def test_hostile_input_is_scanned_in_linear_time(tmp_path, rel, text):
+    _write(tmp_path, "lib/src/main/java/x/Api.java", LIB)
+    _write(tmp_path, rel, text)
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_string_templates_keep_braces_balanced():
+    text = 'class A {\n    val s = "${list.map { it }} ${m["}"]} $x {"\n    fun real() {}\n}\n'
+    assert [n for n, _, _ in _defs(".kt", text)] == ["A", "real"]
+
+
+def test_slash_star_in_a_build_string_is_not_a_comment(tmp_path):
+    gradle = 'tasks { exclude("**/*.tmp") }\nplugins { id("maven-publish") }\n'
+    assert _api_class(tmp_path, {"lib/build.gradle.kts": gradle})["keep_class"] == "safe-keep"
