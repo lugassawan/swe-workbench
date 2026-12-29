@@ -225,7 +225,7 @@ def test_java_structural_safe_keeps(tmp_path):
 }
 """})
     assert _keep(rows) == {
-        "A": "candidate", "getComputed": "candidate", "getName": "safe-keep", "setName": "safe-keep",
+        "A": "candidate", "getComputed": "safe-keep", "getName": "safe-keep", "setName": "safe-keep",
         "isActive": "safe-keep", "hashCode": "safe-keep", "readObject": "safe-keep", "readResolve": "safe-keep",
     }
 
@@ -609,3 +609,128 @@ def test_code_line_after_a_block_comment_is_not_a_note():
     text = "/* dead-code: keep wrong */ class A {}\nclass B {}\n"
     defs = {d.name: d for d in MODULE.parse_text("src/A.java", ".java", text).defs}
     assert defs["A"].marker_reason and defs["B"].marker_reason is None
+
+
+# ── Review regressions: live code must not read as dead ──────────────────────
+
+
+def _kept(tmp_path, files, *names):
+    rows = _rows(tmp_path, files)
+    assert [n for n in names if n in rows and rows[n]["keep_class"] == "candidate"] == []
+    return rows
+
+
+@pytest.mark.parametrize("folder", ["resources", "java"])
+def test_source_set_rule_leaves_other_languages_alone(tmp_path, folder):
+    assert MODULE._is_test_path(f"src/app/{folder}/tests/test_thing.py")
+    assert MODULE._is_test_path(f"src/api/{folder}/user.test.ts")
+    assert not MODULE._is_test_path(f"src/integrationTest/{folder}/helper.py")
+
+
+def test_annotation_members_are_kept(tmp_path):
+    _kept(tmp_path, {"src/main/java/Phone.java": """public @interface Phone {
+    String value();
+    String message() default "bad";
+}
+class Use { @Phone("x") String f; public static void main(String[] a) {} }
+"""}, "value", "message")
+
+
+def test_name_convention_types_are_kept(tmp_path):
+    _kept(tmp_path, {
+        "src/main/java/R.java": "class UserRepositoryImpl implements UserRepositoryCustom {}\n",
+        "src/main/java/db/V2__Backfill.java": "class V2__Backfill extends BaseJavaMigration {}\n",
+        "src/main/kotlin/E.kt": "class Element { companion object Factory { fun create() = 1 } }\nval x = Element.create()\n",
+    }, "UserRepositoryImpl", "V2__Backfill", "Factory")
+
+
+def test_generated_code_callees_are_kept(tmp_path):
+    _kept(tmp_path, {
+        "src/main/java/M.java": "@Mapper interface M { default String formatDate(Object d) { return null; } }\n",
+        "src/main/java/O.java": "@Builder class Order { public static class OrderBuilder {} }\n",
+    }, "formatDate", "OrderBuilder")
+
+
+def test_bean_accessors_and_jdk_callbacks_are_kept(tmp_path):
+    rows = _kept(tmp_path, {"src/main/java/Dto.java": """class Dto {
+    int getOffset() { return 1; }
+    String getURL() { return ""; }
+    void setDataSource(Object d) {}
+    public String toString() { return ""; }
+    public void run() {}
+    public static void premain(String a) {}
+    int getAt(int i) { return i; }
+    void setBoth(int a, int b) {}
+}
+"""}, "getOffset", "getURL", "setDataSource", "toString", "run", "premain")
+    assert rows["getAt"]["keep_class"] == rows["setBoth"]["keep_class"] == "candidate"
+
+
+@pytest.mark.parametrize("before", [
+    "import a.b.C\n", "val s = \"x\"\n", "fun a() = \"x\"\n", "private val t = 1\n",
+], ids=["import", "property", "expression-body", "private-property"])
+def test_kotlin_marker_is_read_after_any_statement(tmp_path, before):
+    rows = _rows(tmp_path, {"src/main/kotlin/a.kt": before + "// dead-code: keep jni\nfun entry() {}\n"})
+    assert (rows["entry"]["keep_class"], rows["entry"]["keep_reason"]) == ("justified", "jni")
+
+
+def test_marker_between_annotation_and_method_is_read(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/A.java": "class A {\n @Deprecated\n // dead-code: keep ops\n void go() {}\n}\n"})
+    assert rows["go"]["keep_class"] == "justified"
+
+
+@pytest.mark.parametrize("before", [
+    "class P {\n var x = 1\n  private set\n}\n",
+    "class X private constructor()\n",
+    "import lib.internal.Thing\n",
+    "package x.internal\n",
+], ids=["private-set", "private-constructor", "import-internal", "package-internal"])
+def test_kotlin_visibility_does_not_leak_into_the_next_declaration(tmp_path, before):
+    row = _api_class(tmp_path, {"lib/build.gradle": "plugins { id 'maven-publish' }\n"},
+                     before + "class Api\n", "lib/src/main/kotlin/x/Api.kt")
+    assert row["keep_reason"] == "exported API"
+
+
+@pytest.mark.parametrize("build_files", [
+    {"gradle/publishing.gradle": "apply plugin: 'maven-publish'\n",
+     "lib/build.gradle": 'apply from: "$rootDir/gradle/publishing.gradle"\n'},
+    {"lib/build.gradle": "plugins {\n id 'maven-publish'\n id 'org.springframework.boot'\n}\nbootJar { enabled = false }\n"},
+], ids=["shared-script", "boot-starter"])
+def test_more_published_library_layouts(tmp_path, build_files):
+    assert _api_class(tmp_path, build_files)["keep_reason"] == "exported API"
+
+
+@pytest.mark.parametrize("rel", [
+    "src/main/resources/application.conf", "src/main/resources/p.bpmn", "src/main/resources/v.fxml",
+    "src/main/resources/templates/t.html", "web/page.jsp", "conf/routes", "src/main/resources/META-INF/dubbo/a.Filter",
+    "reflect-config.json", "src/main/resources/com/x/port/out/Mapper.xml",
+])
+def test_more_wiring_files_count_as_uses(tmp_path, rel):
+    rows = _rows(tmp_path, {"src/main/java/Handler.java": "class Handler {}\n", rel: "a.Handler\n"})
+    assert "Handler" not in rows
+
+
+def test_package_json_is_still_a_manifest_next_to_java(tmp_path):
+    rows = _rows(tmp_path, {
+        "src/main/java/A.java": "class A {}\n",
+        "package.json": '{"bin": "cli.js"}\n',
+        "cli.js": "function boot() {}\n",
+    })
+    assert rows["boot"]["keep_class"] == "safe-keep"
+
+
+def test_escaped_quote_char_literal_parses():
+    text = "class A {\n void a() { in('\\'', '\"', '{'); }\n}\n"
+    assert not MODULE.parse_text("src/A.java", ".java", text).unparsed
+
+
+def test_oversized_jvm_file_is_reported_not_parsed():
+    text = "class A {}\n// " + "x" * MODULE.JVM_MAX_PARSE_CHARS
+    record = MODULE.parse_text("src/A.java", ".java", text)
+    assert record.unparsed and record.defs == []
+
+
+def test_shebang_script_removals_keep_dollar_names_whole(tmp_path):
+    _write(tmp_path, "tool", "#!/bin/sh\n")
+    scope = MODULE.derive_scope(_removal("tool", 'echo "$helper"'), tmp_path)
+    assert scope.removed_idents == {"echo", "$helper"}

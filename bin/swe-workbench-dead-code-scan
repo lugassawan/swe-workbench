@@ -18,8 +18,9 @@ below always runs so every candidate carries reference evidence):
      subprocess per candidate.
 
 Java and Kotlin get a structural pass (types, direct members, Kotlin top-level
-functions) instead of line rules. XML, properties, YAML, `META-INF`, build,
-Groovy and Scala files are references only, seen by JVM definitions alone. JVM
+functions) instead of line rules. Config, markup and template files (XML, YAML,
+JSON, HTML, …), `META-INF`, build, Groovy and Scala files are references only,
+seen by JVM definitions alone. JVM
 rows are never LSP-verified. Public API is a safe-keep only inside a published
 library (a publish marker in the module or an ancestor build file).
 
@@ -107,14 +108,20 @@ UNANALYSED_LANGUAGES = {
     ".r": "R", ".zig": "Zig", ".vue": "Vue", ".svelte": "Svelte", ".sol": "Solidity", ".ps1": "PowerShell",
 }
 # Never define anything; they keep JVM code alive (framework wiring, registrations).
-REFERENCE_ONLY_EXTS = {".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle"}
-META_INF_RE = re.compile(r"(?:^|/)META-INF/(?:services/[^/]+|.*\.(?:factories|imports|handlers|schemas|MF))$")
+REFERENCE_ONLY_EXTS = {
+    ".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle", ".conf", ".json",
+    ".html", ".xhtml", ".jsp", ".jspx", ".ftl", ".vm", ".fxml", ".bpmn", ".tld", ".pro",
+}
+# Anything under META-INF (services, factories, …) and Play's `conf/routes`.
+META_INF_RE = re.compile(r"(?:^|/)(?:META-INF/.+|conf/(?:[\w-]+\.)?routes)$")
 # Kotlin and Groovy read `getName()`/`isName()`/`setName()` as `.name`.
 PROPERTY_ACCESS_RE = re.compile(r"\.\s*([a-z_]\w*)")
 # Names that are build output at any depth but ordinary package names (hexagonal
 # `port/out`) below a JVM source root.
 PACKAGE_SAFE_DIRS = {"out", "build", "target", "dist", "coverage"}
 JVM_SOURCE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:java|kotlin)/")
+# These mirror the package tree too, but may also hold bundled non-JVM code.
+JVM_PACKAGE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:resources|groovy|scala)/")
 JVM_SOURCE_SET_RE = re.compile(r"(?:^|/)src/([^/]+)/(?:java|kotlin|groovy|scala|resources)/")
 JVM_TEST_FALLBACK_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:Test|Tests|TestCase|IT)\.(?:java|kt|kts|groovy|scala)$")
 
@@ -337,7 +344,7 @@ _JVM_STRING = r'"(?:\\[^\n]|[^"\\\n])*"?'
 _KOTLIN_QUOTED = r'"(?:\\[^\n]|[^"\\\n]){0,100}"'
 _KOTLIN_BRACES = rf'(?:[^{{}}"\n]|{_KOTLIN_QUOTED}|\{{[^{{}}"\n]{{0,100}}\}}){{0,100}}'
 _KOTLIN_STRING = rf'"(?:\\[^\n]|\$\{{{_KOTLIN_BRACES}\}}|\$(?!\{{)|[^"\\\n$])*"?'
-_JVM_CHAR = r"'(?:\\[^'\n]+|[^'\\\n])'"
+_JVM_CHAR = r"'(?:\\u+[0-9a-fA-F]{4}|\\[0-7]{1,3}|\\[^u\n]|[^'\\\n])'"
 # One level of nesting; the inner comment stops at another `/*` to stay linear.
 _KOTLIN_COMMENT = r"/\*(?:/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|.)*?(?:\*/|\Z)"
 
@@ -354,6 +361,9 @@ JVM_LEXERS = {
     # Kotlin block comments nest, and raw strings take no escapes.
     ".kt": _jvm_lexer(_KOTLIN_COMMENT, r'""".*?(?:"""(?!")|\Z)', _KOTLIN_STRING),
 }
+# A repeated group costs `re` hundreds of bytes per character, so a huge file
+# could exhaust memory: past this it is reported as unparsed instead.
+JVM_MAX_PARSE_CHARS = 1_000_000
 JVM_TOKEN_RE = re.compile(r"[A-Za-z_$][\w$]*|::|->|\S")
 JVM_TYPE_WORDS = {".java": {"class", "interface", "enum", "record"}, ".kt": {"class", "interface", "object"}}
 JVM_MODIFIERS = {
@@ -367,7 +377,19 @@ JVM_NON_REGISTERING = {
     "JvmStatic", "JvmOverloads", "JvmField", "Throws",
 }
 SERIALIZATION_HOOKS = {"readObject", "writeObject", "readResolve", "writeReplace", "readObjectNoData"}
-ACCESSOR_RE = re.compile(r"^(?:get|set|is)([A-Z_$][\w$]*)$")
+ACCESSOR_RE = re.compile(r"^(get|is|set)[A-Z_$]")
+# Called by the JDK or a common interface, usually without the name appearing.
+JDK_CALLBACKS = {
+    "toString", "hashCode", "equals", "compareTo", "compare", "run", "call", "close", "iterator",
+    "next", "hasNext", "apply", "accept", "get", "test", "clone", "finalize", "premain", "agentmain",
+}
+# Found by naming convention: Spring Data fragments and Flyway Java migrations.
+CONVENTION_TYPE_RE = re.compile(r"Impl$|^[VR]\d*(?:_\d+)*__")
+KOTLIN_MODIFIERS = {
+    "public", "private", "protected", "internal", "open", "final", "abstract", "sealed", "override",
+    "operator", "data", "enum", "annotation", "value", "inline", "suspend", "tailrec", "external",
+    "infix", "lateinit", "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
+}
 
 
 def _blank(match: re.Match) -> str:
@@ -375,15 +397,14 @@ def _blank(match: re.Match) -> str:
 
 
 class _Scope:
-    __slots__ = ("kind", "name", "hit", "constants", "fields", "members", "keeps")
+    __slots__ = ("kind", "name", "hit", "constants", "annotations", "keeps")
 
     def __init__(self, kind: str, name: str = "", hit: DefHit | None = None, constants: bool = False):
         self.kind = kind  # "file", "type", or "block" (a body whose declarations are locals)
         self.name = name
         self.hit = hit
         self.constants = constants  # still inside an enum's constant list
-        self.fields: set[str] = set()
-        self.members: list[DefHit] = []
+        self.annotations: set[str] = set()  # on the type that opened this body
         self.keeps = False  # holds `main` or something a framework registers
 
 
@@ -458,25 +479,36 @@ class _JvmWalk:
         self._reset()
 
     def _close(self, scope: _Scope) -> None:
-        """Settle what needs the whole body: fields may follow their accessors,
-        and a member can keep its type."""
-        for member in scope.members:
-            accessor = ACCESSOR_RE.match(member.name)
-            if member.kind == "method" and accessor and not member.structural_keep:
-                field = accessor.group(1)
-                if member.name in scope.fields or field[0].lower() + field[1:] in scope.fields:
-                    member.structural_keep = "field-backed accessor"
+        """Settle what needs the whole body: a member can keep its type."""
         if scope.hit is not None:
             start, _ = self.spans[scope.hit]
             self.spans[scope.hit] = (start, self.offsets[self.index])
-            if scope.keeps:
+            if scope.keeps and not scope.hit.structural_keep:
                 scope.hit.structural_keep = "declares main or a registered member"
         self.stack[-1].keeps |= scope.keeps
 
-    def _field(self, name: str) -> None:
-        if self.stack[-1].kind == "type" and name.replace("$", "_").isidentifier():
-            self.stack[-1].fields.add(name)
+    def _field(self) -> None:
+        if self.stack[-1].kind == "type":
             self.stack[-1].keeps |= self._registers()
+
+    def _is_accessor(self, name: str, i: int) -> bool:
+        """`getX()` / `isX()` with no parameter, `setX(value)` with one: templates,
+        XML and binders name the property, never the method."""
+        accessor = ACCESSOR_RE.match(name)
+        if not accessor or self.ext != ".java" or self._at(i + 1) != "(":
+            return False
+        empty = self._at(i + 2) == ")"
+        if accessor.group(1) != "set":
+            return empty
+        depth = angle = 0
+        for tok in self.tokens[i + 1:]:
+            depth += (tok == "(") - (tok == ")")
+            angle += (tok == "<") - (tok == ">")
+            if not depth:
+                break
+            if tok == "," and depth == 1 and not angle:
+                return False
+        return not empty
 
     def _annotation(self, i: int) -> int:
         j = i + 1
@@ -502,19 +534,24 @@ class _JvmWalk:
         if self.start is None:
             self.start = i
         if tok in (";", "=", ",") and self.ext == ".java" and not scope.constants:
-            self._field(self._at(i - 1))
+            self._field()
         if tok == ";":
             scope.constants = False
             self.pending = None
             self._reset()
         elif tok == "=":
-            self.assigned = True
+            if self.ext == ".kt":
+                self._reset()  # no `;`: the value must not start the next declaration
+            else:
+                self.assigned = True
         elif tok in JVM_TYPE_WORDS[self.ext] and self._at(i - 1) not in (".", "::"):
             return self._type(i)
         elif self.ext == ".kt":
             return self._kotlin(i)
         elif self._is_java_method(i):
-            self._emit(tok, "method", i)
+            hit = self._emit(tok, "method", i)
+            if not hit.structural_keep and self._is_accessor(tok, i):
+                hit.structural_keep = "bean accessor"
             self._reset()
         elif tok.isidentifier():
             self.modifiers.add(tok)
@@ -535,7 +572,9 @@ class _JvmWalk:
         word, name = self.tokens[i], self._at(i + 1)
         if self.ext == ".java" and word == "record" and self._at(i + 2) not in ("(", "<"):
             return i + 1  # `record` is only contextually a keyword
-        if word == "object" and self._at(i - 1) == "companion" and not name.isidentifier():
+        annotation_type = word == "interface" and self._at(i - 1) == "@"
+        companion = word == "object" and self._at(i - 1) == "companion"
+        if companion and not name.isidentifier():
             self.pending = _Scope("type")
             self._reset()
             return i + 1
@@ -544,8 +583,13 @@ class _JvmWalk:
         hit = self._emit(name, "class", i + 1)
         if word == "interface":
             self.interfaces.add(hit)
+        if companion:
+            hit.structural_keep = "named companion object"
         is_enum = word == "enum" or "enum" in self.modifiers
         self.pending = _Scope("type", name, hit, constants=is_enum and self.ext == ".java")
+        self.pending.annotations = set(self.annotations)
+        if annotation_type:
+            self.pending.annotations.add("@interface")
         self._reset()
         return i + 2
 
@@ -555,13 +599,17 @@ class _JvmWalk:
             return self._kotlin_function(i)
         if tok in ("val", "var", "typealias", "init", "import", "package"):
             if tok in ("val", "var"):
-                self._field(self._at(i + 1))
+                self._field()
             self.pending = None
             self._reset()
-        elif tok == "constructor" and self.pending and self.pending.hit:
-            self.pending.hit.registered |= self._registers()  # `@Inject constructor`
-        else:
+        elif tok == "constructor":
+            if self.pending and self.pending.hit:
+                self.pending.hit.registered |= self._registers()  # `@Inject constructor`
+            self._reset()
+        elif tok in KOTLIN_MODIFIERS and self._at(i - 1) != ".":
             self.modifiers.add(tok)
+        else:  # any other token ends what could prefix a declaration
+            self._reset()
         return i + 1
 
     def _kotlin_function(self, i: int) -> int:
@@ -600,8 +648,17 @@ class _JvmWalk:
             hit.structural_keep = "override or operator convention"
         elif kind == "method" and name in SERIALIZATION_HOOKS:
             hit.structural_keep = "serialization hook"
+        elif kind == "method" and name in JDK_CALLBACKS:
+            hit.structural_keep = "JDK or interface callback"
+        elif kind == "method" and "@interface" in scope.annotations:
+            hit.structural_keep = "annotation member"
+        elif kind == "method" and "Mapper" in scope.annotations:
+            hit.structural_keep = "called by a generated mapper"
+        elif kind == "class" and (
+            CONVENTION_TYPE_RE.search(name) or (name.endswith("Builder") and "Builder" in scope.annotations)
+        ):
+            hit.structural_keep = "found by naming convention"
         if scope.kind == "type":
-            scope.members.append(hit)
             scope.keeps |= name == "main" or hit.registered
         if kind == "class":
             self.spans[hit] = (self.offsets[start], self.offsets[i])
@@ -609,7 +666,10 @@ class _JvmWalk:
 
 
 def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] | None:
-    """Definitions of one Java or Kotlin file; None when it does not balance."""
+    """Definitions of one Java or Kotlin file; None when it does not balance or
+    is too large to lex."""
+    if len(text) > JVM_MAX_PARSE_CHARS:
+        return None
     lexer = JVM_LEXERS[ext]
     code = lexer.sub(_blank, text)
     walk = _JvmWalk(ext, rel, code)
@@ -627,9 +687,10 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
     notes: dict[int, str] = {}
     markers: dict[int, re.Match | None] = {}
     for hit, top in walk.defs:
-        if top not in notes:
-            notes[top] = _comment_text_above(above, top, ("//", "/*", "*"))
-        hit.note = notes[top]
+        for at in {top, hit.line}:  # a comment may sit above or below the annotations
+            if at not in notes:
+                notes[at] = _comment_text_above(above, at, ("//", "/*", "*"))
+        hit.note = " ".join(notes[at] for at in sorted({top, hit.line}) if notes[at])[:MARKER_NOTE_MAX]
         if hit.line not in markers:
             markers[hit.line] = MARKER_RE.search(lines[hit.line - 1])
         marker = MARKER_RE.search(hit.note) or markers[hit.line]
@@ -645,6 +706,8 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
 
 
 def _is_reference_only(rel: str) -> bool:
+    if posixpath.basename(rel) in MANIFEST_NAMES:
+        return False
     return posixpath.splitext(rel)[1].lower() in REFERENCE_ONLY_EXTS or META_INF_RE.search(rel) is not None
 
 
@@ -768,14 +831,18 @@ def _readable_inside(path: Path, real_root: Path) -> bool:
         return False
 
 
-def _is_excluded(rel: str) -> bool:
+def _is_excluded(rel: str, is_dir: bool = False) -> bool:
     """Whether a root-relative path lies under a directory that is never scanned."""
     parts = rel.split("/")
     for i, part in enumerate(parts):
         if part not in EXCLUDED_DIRS:
             continue
-        if part in PACKAGE_SAFE_DIRS and JVM_SOURCE_ROOT_RE.search("/".join(parts[:i]) + "/"):
-            continue
+        if part in PACKAGE_SAFE_DIRS:
+            above = "/".join(parts[:i]) + "/"
+            if JVM_SOURCE_ROOT_RE.search(above):
+                continue
+            if JVM_PACKAGE_ROOT_RE.search(above) and (is_dir or _is_reference_only(rel)):
+                continue
         return True
     return False
 
@@ -784,7 +851,8 @@ def _is_test_path(rel: str) -> bool:
     """For JVM layouts the source set decides (`integrationTest`, `testFixtures`,
     `androidTest`); elsewhere JVM files go by directory or `*Test`/`*IT`, so a
     production package named `spec` is not a test."""
-    source_set = JVM_SOURCE_SET_RE.search(rel)
+    jvm_side = rel.endswith((".java", ".kt", ".kts", ".groovy", ".scala")) or _is_reference_only(rel)
+    source_set = JVM_SOURCE_SET_RE.search(rel) if jvm_side else None
     if source_set:
         name = source_set.group(1)
         return name == "it" or name.startswith("test") or name.lower().endswith("test")
@@ -804,7 +872,7 @@ def walk_files(root: Path, max_files: int, warnings: list, unanalysed: set[str] 
     for dirpath, dirnames, filenames in os.walk(root):
         below = Path(dirpath).relative_to(root).as_posix()
         below = "" if below == "." else below + "/"
-        dirnames[:] = sorted(d for d in dirnames if not _is_excluded(below + d))
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded(below + d, is_dir=True))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             suffix = path.suffix.lower()
@@ -812,7 +880,7 @@ def walk_files(root: Path, max_files: int, warnings: list, unanalysed: set[str] 
                 unanalysed.add(UNANALYSED_LANGUAGES[suffix])
             reference = _is_reference_only(below + name)
             bucket = "reference" if reference else "jvm" if suffix in JVM_EXTS else "base"
-            if counts[bucket] >= max_files:
+            if counts[bucket] >= max_files or (below and not reference and _is_excluded(below[:-1])):
                 continue
             # Vet before _source_ext, which opens extensionless files for their shebang.
             candidate = reference or name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix
@@ -843,7 +911,7 @@ def _warn_unanalysed(languages: set[str], records: list[FileRecord], warnings: l
     unparsed = sorted(r.relpath for r in records if r.unparsed)
     if unparsed:
         shown = ", ".join(unparsed[:5]) + (f" (+{len(unparsed) - 5} more)" if len(unparsed) > 5 else "")
-        parts.append(f"{len(unparsed)} JVM file(s) with unbalanced braces: {shown}")
+        parts.append(f"{len(unparsed)} JVM file(s) unparsed (unbalanced braces, or too large): {shown}")
     if parts:
         warnings.append(_warning("unanalysed-source", f"not checked for dead code — {'; '.join(parts)}"))
 
@@ -988,7 +1056,12 @@ APPLICATION_MARKER_RE = re.compile(
 CATALOG_ALIAS_RE = re.compile(r"alias\(\s*libs\.plugins\.([\w.]*)")
 
 
+BOOT_JAR_DISABLED_RE = re.compile(r"bootJar\b[^}\n]{0,80}\benabled\b\s*(?:=\s*)?false")
+
+
 def _is_application(build: str) -> bool:
+    if BOOT_JAR_DISABLED_RE.search(build):  # a starter library applying the Boot plugin
+        build = build.replace("org.springframework.boot", "")
     if APPLICATION_MARKER_RE.search(build):
         return True
     for alias in CATALOG_ALIAS_RE.findall(build):
@@ -1013,6 +1086,13 @@ def _build_text(path: Path, real_root: Path) -> str:
     return "\n".join(line for line in text.split("\n") if "apply false" not in line)
 
 
+def _is_shared_build_logic(rel: Path) -> bool:
+    """Convention plugins, and scripts that modules `apply from`."""
+    if {"buildSrc", "build-logic"}.intersection(rel.parts):
+        return rel.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
+    return rel.name.endswith((".gradle", ".gradle.kts")) and rel.name not in (*BUILD_FILE_NAMES, "settings.gradle")
+
+
 def _apply_library_exports(root: Path, records: list[FileRecord], walked: list[Path]) -> None:
     """Keep `exported` on JVM definitions only inside a published library: a
     publish marker in the module or an ancestor build file, unless the module
@@ -1032,8 +1112,7 @@ def _apply_library_exports(root: Path, records: list[FileRecord], walked: list[P
     convention_publishes = any(
         PUBLISH_MARKER_RE.search(_build_text(path, real_root))
         for path in walked  # never follows a symlinked directory, and is capped
-        if {"buildSrc", "build-logic"}.intersection(path.relative_to(root).parts)
-        and path.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
+        if _is_shared_build_logic(path.relative_to(root))
     )
     for record in jvm:
         parts = record.relpath.split("/")[:-1]
@@ -1548,7 +1627,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
             new_left = int(m.group(4)) if m.group(4) is not None else 1
             new_no = int(m.group(3))
             family = _removed_family(path, root)
-            suffix = Path(path).suffix.lower()
+            # A shebang script is harvested under its effective extension.
+            suffix = Path(path).suffix.lower() or (_source_ext(root / path) if family == "base" else "")
             while old_left > 0 or new_left > 0:
                 if i >= len(lines):
                     raise DiffError("hunk ended before its declared length")
