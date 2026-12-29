@@ -388,7 +388,7 @@ CONVENTION_TYPE_RE = re.compile(r"Impl$|^[VR]\d*(?:_\d+)*__")
 KOTLIN_MODIFIERS = {
     "public", "private", "protected", "internal", "open", "final", "abstract", "sealed", "override",
     "operator", "data", "enum", "annotation", "value", "inline", "suspend", "tailrec", "external",
-    "infix", "lateinit", "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
+    "infix", "lateinit", "fun",  # `fun interface`; plain `fun` is handled first "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
 }
 
 
@@ -495,13 +495,14 @@ class _JvmWalk:
         """`getX()` / `isX()` with no parameter, `setX(value)` with one: templates,
         XML and binders name the property, never the method."""
         accessor = ACCESSOR_RE.match(name)
-        if not accessor or self.ext != ".java" or self._at(i + 1) != "(":
+        if not accessor or self._at(i + 1) != "(":
             return False
         empty = self._at(i + 2) == ")"
         if accessor.group(1) != "set":
             return empty
         depth = angle = 0
-        for tok in self.tokens[i + 1:]:
+        for j in range(i + 1, len(self.tokens)):  # no slice: that copies the tail per setter
+            tok = self.tokens[j]
             depth += (tok == "(") - (tok == ")")
             angle += (tok == "<") - (tok == ">")
             if not depth:
@@ -627,7 +628,9 @@ class _JvmWalk:
         self.pending = None
         if name_at is not None and self._at(j) == "(":
             kind = "method" if self.stack[-1].kind == "type" else "function"
-            self._emit(self.tokens[name_at], kind, name_at)
+            hit = self._emit(self.tokens[name_at], kind, name_at)
+            if kind == "method" and not hit.structural_keep and self._is_accessor(hit.name, name_at):
+                hit.structural_keep = "bean accessor"
         self._reset()
         return j
 
@@ -708,7 +711,9 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
 def _is_reference_only(rel: str) -> bool:
     if posixpath.basename(rel) in MANIFEST_NAMES:
         return False
-    return posixpath.splitext(rel)[1].lower() in REFERENCE_ONLY_EXTS or META_INF_RE.search(rel) is not None
+    ext = posixpath.splitext(rel)[1].lower()
+    # Source under META-INF (WebJar `resources/*.js`) still defines things.
+    return ext in REFERENCE_ONLY_EXTS or (ext not in SOURCE_EXTS and META_INF_RE.search(rel) is not None)
 
 
 def _idents(ext: str, text: str) -> set[str]:
@@ -1056,7 +1061,7 @@ APPLICATION_MARKER_RE = re.compile(
 CATALOG_ALIAS_RE = re.compile(r"alias\(\s*libs\.plugins\.([\w.]*)")
 
 
-BOOT_JAR_DISABLED_RE = re.compile(r"bootJar\b[^}\n]{0,80}\benabled\b\s*(?:=\s*)?false")
+BOOT_JAR_DISABLED_RE = re.compile(r"bootJar\b[^}]{0,80}\benabled\b\s*(?:=\s*)?false")
 
 
 def _is_application(build: str) -> bool:

@@ -734,3 +734,38 @@ def test_shebang_script_removals_keep_dollar_names_whole(tmp_path):
     _write(tmp_path, "tool", "#!/bin/sh\n")
     scope = MODULE.derive_scope(_removal("tool", 'echo "$helper"'), tmp_path)
     assert scope.removed_idents == {"echo", "$helper"}
+
+
+def test_many_setters_are_scanned_in_linear_time(tmp_path):
+    _write(tmp_path, "src/A.java", "class A {\n" + "void setA(int a) {}\n" * 40_000 + "}\n")
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_source_code_under_meta_inf_is_still_source(tmp_path):
+    rows = _rows(tmp_path, {
+        "web/widget.js": "function initWidget() {}\n",
+        "META-INF/resources/js/boot.js": "initWidget();\nfunction staleBoot() {}\n",
+    })
+    assert "initWidget" not in rows and rows["staleBoot"]["keep_class"] == "candidate"
+
+
+def test_kotlin_bean_accessor_functions_are_kept(tmp_path):
+    _kept(tmp_path, {"src/main/kotlin/a.kt": """class Dto(private val displayName: String) {
+    fun getDisplayName() = displayName
+    fun setRate(r: Int) {}
+}
+"""}, "getDisplayName", "setRate")
+
+
+def test_fun_interface_keeps_its_annotations_and_marker(tmp_path):
+    rows = _rows(tmp_path, {
+        "src/main/kotlin/a.kt": "@Keep fun interface Handler { fun handle() }\n",
+        "src/main/kotlin/b.kt": "// dead-code: keep spi\n@Deprecated\nfun interface Spi { fun go() }\n",
+    })
+    assert (rows["Handler"]["keep_class"], rows["Spi"]["keep_class"]) == ("safe-keep", "justified")
+
+
+def test_boot_jar_disabled_in_block_form(tmp_path):
+    gradle = "plugins {\n id 'maven-publish'\n id 'org.springframework.boot'\n}\nbootJar {\n    enabled = false\n}\n"
+    assert _api_class(tmp_path, {"lib/build.gradle": gradle})["keep_reason"] == "exported API"
