@@ -358,3 +358,128 @@ def test_string_templates_keep_braces_balanced():
 def test_slash_star_in_a_build_string_is_not_a_comment(tmp_path):
     gradle = 'tasks { exclude("**/*.tmp") }\nplugins { id("maven-publish") }\n'
     assert _api_class(tmp_path, {"lib/build.gradle.kts": gradle})["keep_class"] == "safe-keep"
+
+
+# ── References ───────────────────────────────────────────────────────────────
+
+LIVE_APP = {
+    "src/main/java/x/App.java": "package x;\nclass App { public static void main(String[] a) {} }\n",
+    "src/main/java/x/Config.java": "package x;\n@Configuration\nclass Config {\n    @Bean Clock clock() { return null; }\n}\n",
+    "src/main/java/x/Legacy.java": "package x;\nclass Legacy {}\n",
+    "src/main/java/x/PluginImpl.java": "package x;\nclass PluginImpl {}\n",
+    "src/main/java/x/OrderMapper.java": "package x;\ninterface OrderMapper {\n    Object findById(long id);\n}\n",
+    "src/main/java/x/Auto.java": "package x;\nclass Auto { static class Nested {} }\n",
+    "src/main/resources/beans.xml": '<beans><bean class="x.Legacy"/></beans>\n',
+    "src/main/resources/mapper/Order.xml": '<mapper namespace="x.OrderMapper"><select id="findById"/></mapper>\n',
+    "src/main/resources/META-INF/services/x.spi.Plugin": "x.PluginImpl\n",
+    "src/main/resources/META-INF/spring.factories": "k=x.Auto,x.Auto$Nested\n",
+}
+
+
+def test_live_framework_app_has_no_candidates(tmp_path):
+    rows = _rows(tmp_path, LIVE_APP)
+    assert [n for n, r in rows.items() if r["keep_class"] == "candidate"] == []
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("config/app.yaml", "handler: x.Handler\n"),
+    ("app.properties", "handler=x.Handler\n"),
+    ("Spec.groovy", "new Handler()\n"),
+    ("Main.scala", "val h = new Handler\n"),
+    ("build.gradle.kts", 'tasks.run { mainClass = "x.Handler" }\n'),
+    ("pom.xml", "<mainClass>x.Handler</mainClass>\n"),
+])
+def test_reference_only_files_count_as_uses(tmp_path, rel, text):
+    rows = _rows(tmp_path, {"src/main/java/x/Handler.java": "class Handler {}\n", rel: text})
+    assert "Handler" not in rows
+
+
+@pytest.mark.parametrize("ext", [".kt", ".groovy"])
+def test_property_access_counts_as_a_java_accessor_call(tmp_path, ext):
+    rows = _rows(tmp_path, {
+        "src/main/java/x/Dto.java": "class Dto {\n    String getTitle() { return \"\"; }\n}\n",
+        f"src/main/kotlin/x/use{ext}": "val d = Dto()\nval t = d.title\n",
+    })
+    assert "getTitle" not in rows
+
+
+def test_reference_from_test_resources_is_test_only(tmp_path):
+    rows = _rows(tmp_path, {
+        "src/main/java/x/Stub.java": "class Stub {}\n",
+        "src/test/resources/ctx.xml": '<bean class="x.Stub"/>\n',
+    })
+    assert rows["Stub"]["test_only"] is True
+
+
+def test_reference_only_files_are_dropped_without_jvm_sources(tmp_path):
+    _write(tmp_path, "mod.py", "def f():\n    pass\n")
+    _write(tmp_path, "app.yaml", "k: f\n")
+    _, envelope = _scan(tmp_path)
+    assert envelope["data"]["scanned_files"] == 1
+
+
+def test_each_file_family_has_its_own_cap(tmp_path):
+    for i in range(3):
+        _write(tmp_path, f"a{i}.py", "x = 1\n")
+        _write(tmp_path, f"b{i}.java", "class B {}\n")
+        _write(tmp_path, f"c{i}.xml", "<a/>\n")
+    _, envelope = _scan(tmp_path, "--max-files", "4")
+    assert (envelope["status"], envelope["data"]["scanned_files"]) == ("ok", 9)
+    _, envelope = _scan(tmp_path, "--max-files", "2")
+    assert (envelope["status"], envelope["data"]["scanned_files"]) == ("partial", 6)
+
+
+# ── Diff mode ────────────────────────────────────────────────────────────────
+
+
+def _new_file_diff(files):
+    return "".join(
+        f"--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{text.count(chr(10))} @@\n"
+        + "".join(f"+{line}\n" for line in text.splitlines())
+        for rel, text in files.items()
+    )
+
+
+def _diff_rows(tmp_path, diff):
+    patch = _write(tmp_path, "change.diff", diff)
+    _, envelope = _scan(tmp_path, "--diff-from", str(patch))
+    return {r["symbol"]: r for r in envelope["data"]["candidates"]}
+
+
+def test_repo_and_diff_modes_agree(tmp_path):
+    files = {
+        **LIVE_APP,
+        "src/main/java/x/Dead.java": "package x;\nclass Dead {\n    void gone() {}\n}\n",
+        "src/test/java/x/T.java": "class T { TestedOnly t; }\n",
+        "src/main/java/x/TestedOnly.java": "class TestedOnly {}\n",
+    }
+    repo = _rows(tmp_path, files)
+    diff = _diff_rows(tmp_path, _new_file_diff(files))
+    view = lambda rows: {n: (r["keep_class"], r["test_only"], r["line"]) for n, r in rows.items()}
+    assert view(diff) == view(repo)
+
+
+def _removal(rel, line):
+    return f"--- a/{rel}\n+++ b/{rel}\n@@ -1 +0,0 @@\n-{line}\n"
+
+
+def test_name_removed_from_xml_orphans_java_but_never_python(tmp_path):
+    _write(tmp_path, "src/main/java/x/Legacy.java", "class Legacy {}\n")
+    _write(tmp_path, "mod.py", "def helper():\n    pass\n")
+    _write(tmp_path, "beans.xml", "")
+    rows = _diff_rows(tmp_path, _removal("beans.xml", '<bean class="x.Legacy" init-method="helper"/>'))
+    assert (rows["Legacy"]["path"], rows["Legacy"]["diff_relation"]) == ("src/main/java/x/Legacy.java", "orphaned")
+    assert len(rows) == 1
+
+
+def test_name_removed_from_java_does_not_orphan_python(tmp_path):
+    _write(tmp_path, "src/main/java/A.java", "")
+    _write(tmp_path, "mod.py", "def helper():\n    pass\n")
+    assert _diff_rows(tmp_path, _removal("src/main/java/A.java", "helper();")) == {}
+
+
+def test_jvm_keywords_are_stoplisted_for_jvm_paths_only():
+    java = MODULE.derive_scope(_removal("A.java", "public static String load() {"))
+    assert java.removed_jvm_idents == {"load"}
+    python = MODULE.derive_scope(_removal("a.py", "public = String"))
+    assert python.removed_idents == {"public", "String"}

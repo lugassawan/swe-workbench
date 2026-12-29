@@ -91,6 +91,11 @@ SOURCE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".go", ".rb", ".rs", ".sh", ".bash", *JVM_EXTS,
 }
+# Never define anything; they keep JVM code alive (framework wiring, registrations).
+REFERENCE_ONLY_EXTS = {".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle"}
+META_INF_RE = re.compile(r"(?:^|/)META-INF/(?:services/[^/]+|.*\.(?:factories|imports|handlers|schemas|MF))$")
+# Kotlin and Groovy read `getName()`/`isName()`/`setName()` as `.name`.
+PROPERTY_ACCESS_RE = re.compile(r"\.\s*([a-z_]\w*)")
 # Names that are build output at any depth but ordinary package names (hexagonal
 # `port/out`) below a JVM source root.
 PACKAGE_SAFE_DIRS = {"out", "build", "target", "dist", "coverage"}
@@ -610,15 +615,38 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
     return [hit for hit, _ in walk.defs]
 
 
+def _is_reference_only(rel: str) -> bool:
+    return posixpath.splitext(rel)[1].lower() in REFERENCE_ONLY_EXTS or META_INF_RE.search(rel) is not None
+
+
+def _idents(ext: str, text: str) -> set[str]:
+    """The names a file mentions: the one harvester for full parses, the scoped
+    walk and diff bodies, so they can never disagree about what a use is."""
+    idents = set(IDENT_RE.findall(text))
+    if ext in JVM_EXTS or ext not in SOURCE_EXTS:  # binary names: `Outer$Inner`
+        idents.update(part for name in list(idents) if "$" in name for part in name.split("$") if part)
+    if ext in (".kt", ".kts", ".groovy"):
+        for name in set(PROPERTY_ACCESS_RE.findall(text)):
+            suffix = name[0].upper() + name[1:]
+            idents.update((f"get{suffix}", f"is{suffix}", f"set{suffix}"))
+    return idents
+
+
 def parse_file(root: Path, path: Path) -> FileRecord | None:
-    ext = _source_ext(path)
-    if not ext:
+    rel = path.relative_to(root).as_posix()
+    reference = _is_reference_only(rel)
+    ext = path.suffix.lower() if reference else _source_ext(path)
+    if not ext and not reference:
         return None
     try:
         text = _read_source(path)
     except OSError:
         return None
-    return parse_text(path.relative_to(root).as_posix(), ext, text)
+    if not reference:
+        return parse_text(rel, ext, text)
+    record = FileRecord(rel)
+    record.idents = _idents(ext, text)
+    return record
 
 
 def parse_text(rel: str, ext: str, text: str) -> FileRecord:
@@ -630,12 +658,12 @@ def parse_text(rel: str, ext: str, text: str) -> FileRecord:
     record = FileRecord(rel)
     jvm = ext in JVM_EXTS
 
+    record.idents = _idents(ext, text)
     line_idents_by_line: list[set[str]] = []
     use_lines: dict[str, int] = {}  # identifier → count of non-declaration lines naming it
     for no, line in enumerate(lines, start=1):
         line_idents = set(IDENT_RE.findall(line))
         line_idents_by_line.append(line_idents)
-        record.idents.update(line_idents)
         if not _is_declaration_only(line):
             for ident in line_idents:
                 use_lines[ident] = use_lines.get(ident, 0) + 1
@@ -737,11 +765,12 @@ def _is_test_path(rel: str) -> bool:
 
 
 def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
-    """Sources and manifests under `root`. JVM sources are capped separately, so
-    adding them never displaces another language's files."""
+    """Sources, manifests and reference-only files under `root`. Each family has
+    its own cap, so JVM and reference files never displace another language's.
+    Reference-only files are dropped when there is no JVM source to keep alive."""
     files: list[Path] = []
-    counts = {"base": 0, "jvm": 0}
-    capped = False
+    references: list[Path] = []
+    counts = {"base": 0, "jvm": 0, "reference": 0}
     real_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         below = Path(dirpath).relative_to(root).as_posix()
@@ -750,21 +779,28 @@ def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
         for name in sorted(filenames):
             path = Path(dirpath) / name
             suffix = path.suffix.lower()
-            bucket = "jvm" if suffix in JVM_EXTS else "base"
+            reference = _is_reference_only(below + name)
+            bucket = "reference" if reference else "jvm" if suffix in JVM_EXTS else "base"
             if counts[bucket] >= max_files:
                 continue
             # Vet before _source_ext, which opens extensionless files for their shebang.
-            if (name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix) and not _readable_inside(path, real_root):
+            candidate = reference or name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix
+            if candidate and not _readable_inside(path, real_root):
                 continue
-            if name in MANIFEST_NAMES or _source_ext(path):
+            if reference:
+                references.append(path)
+            elif name in MANIFEST_NAMES or _source_ext(path):
                 files.append(path)
-                counts[bucket] += 1
-                capped = capped or counts[bucket] >= max_files
+            else:
+                continue
+            counts[bucket] += 1
         if all(count >= max_files for count in counts.values()):
             break
-    if capped:
+    if not counts["jvm"]:
+        counts["reference"], references = 0, []
+    if any(count >= max_files for count in counts.values()):
         warnings.append(_warning("file-cap", f"file cap {max_files} reached; scan truncated"))
-    return files
+    return files + references
 
 
 class EntryPoints:
@@ -998,9 +1034,10 @@ def _is_jvm(rel: str) -> bool:
 
 def _visible_refs(refs: set[str], rel: str) -> set[str]:
     """Referencing files that count for a definition in `rel`: only JVM
-    definitions see JVM files, so other languages' results cannot change."""
+    definitions see JVM and reference-only files, so other languages' results
+    cannot change."""
     others = refs - {rel}
-    return others if _is_jvm(rel) else {r for r in others if not _is_jvm(r)}
+    return others if _is_jvm(rel) else {r for r in others if not (_is_jvm(r) or _is_reference_only(r))}
 
 
 def _reference_index(records: list[FileRecord]) -> tuple[dict, dict, dict]:
@@ -1351,6 +1388,7 @@ class Scope(NamedTuple):
     paths: list[str]  # changed files that carry hunks or a rename, in diff order
     added_lines: dict[str, set[int]]  # path → new-side line numbers of `+` lines
     removed_idents: set[str]  # identifiers on `-` lines of non-test source files
+    removed_jvm_idents: set[str]  # same, from JVM and reference-only files; orphans JVM rows only
 
 
 # Keywords and ubiquitous builtins would otherwise flood the watched set.
@@ -1363,8 +1401,15 @@ SCOPE_STOPLIST = frozenset({
     "tuple", "range",
 })
 
+JVM_STOPLIST = frozenset(
+    "public private protected internal static final abstract open sealed data object companion lateinit "
+    "package extends implements throws throw catch switch case super fun val override when by "
+    "interface enum record void boolean byte short char int long float double "
+    "Boolean Integer Long Int String Object Any Unit List Map Set Optional Override".split()
+)
+
 # A deleted comment line mentions a symbol without having called it.
-COMMENT_LINE_STARTS = ("#", "//", "/*", "*")
+COMMENT_LINE_STARTS = ("#", "//", "/*", "*", "<!--")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -1379,17 +1424,19 @@ def _diff_path(raw: str, prefix: str) -> str | None:
     return posixpath.normpath(path.removeprefix(prefix))
 
 
-def _tracks_removed_idents(path: str, root: Path | None) -> bool:
-    """Removed identifiers count only from non-test source: not under an excluded
-    dir (its references never count either), and extensionless only when the file
-    on disk is a shebang script."""
-    parts = Path(path).parts
-    if Path(path).is_absolute() or ".." in parts or _is_excluded(path) or _is_test_path(path):
-        return False
+def _removed_family(path: str, root: Path | None) -> str | None:
+    """Which removed-identifier set a file feeds: "base", "jvm" (JVM and
+    reference-only files), or None. Only non-test files count: not under an
+    excluded dir (its references never count either), and extensionless only
+    when the file on disk is a shebang script."""
+    if Path(path).is_absolute() or ".." in Path(path).parts or _is_excluded(path) or _is_test_path(path):
+        return None
     suffix = Path(path).suffix.lower()
+    if _is_reference_only(path) or suffix in JVM_EXTS:
+        return "jvm"
     if suffix:
-        return suffix in SOURCE_EXTS
-    return root is not None and bool(_source_ext(root / path))
+        return "base" if suffix in SOURCE_EXTS else None
+    return "base" if root is not None and _source_ext(root / path) else None
 
 
 def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
@@ -1403,7 +1450,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
     if lines and lines[-1] == "":
         lines.pop()
     added: dict[str, set[int]] = {}
-    removed: set[str] = set()
+    removed: dict[str, set[str]] = {"base": set(), "jvm": set()}
+    stoplists = {"base": SCOPE_STOPLIST, "jvm": SCOPE_STOPLIST | JVM_STOPLIST}
     old_path: str | None = None
     new_path: str | None = None
     binary = False
@@ -1435,7 +1483,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
             old_left = int(m.group(2)) if m.group(2) is not None else 1
             new_left = int(m.group(4)) if m.group(4) is not None else 1
             new_no = int(m.group(3))
-            track = _tracks_removed_idents(path, root)
+            family = _removed_family(path, root)
+            suffix = Path(path).suffix.lower()
             while old_left > 0 or new_left > 0:
                 if i >= len(lines):
                     raise DiffError("hunk ended before its declared length")
@@ -1450,8 +1499,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
                     new_left -= 1
                 elif tag == "-" and old_left > 0:
                     old_left -= 1
-                    if track and not body[1:].lstrip().startswith(COMMENT_LINE_STARTS):
-                        removed.update(t for t in IDENT_RE.findall(body[1:]) if t not in SCOPE_STOPLIST)
+                    if family and not body[1:].lstrip().startswith(COMMENT_LINE_STARTS):
+                        removed[family] |= _idents(suffix, body[1:]) - stoplists[family]
                 elif (tag == " " or body == "") and old_left > 0 and new_left > 0:
                     new_no += 1
                     old_left -= 1
@@ -1460,7 +1509,7 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
                     raise DiffError(f"unexpected line inside a hunk of {path}")
     if diff_text.strip() and not recognised:
         raise DiffError("no unified diff content recognised")
-    return Scope(list(added), added, removed)
+    return Scope(list(added), added, removed["base"], removed["jvm"])
 
 
 def _scan_file_scoped(
@@ -1469,8 +1518,9 @@ def _scan_file_scoped(
     """Reduce one unchanged file to what classification needs: which watched
     names it mentions (and names via dynamic lookups), plus full defs only when
     it defines a removed identifier. None when it mentions no watched name."""
-    idents = set(IDENT_RE.findall(text))
-    if idents & removed:
+    idents = _idents(ext, text)
+    reference = _is_reference_only(rel)
+    if idents & removed and not reference:
         record = parse_text(rel, ext, text)
         record.defs = [d for d in record.defs if d.name in removed]
         if record.defs:
@@ -1482,7 +1532,7 @@ def _scan_file_scoped(
         return None
     record = FileRecord(rel)
     record.idents = hits
-    if DYNAMIC_CALL_RE.search(text):
+    if not (reference or ext in JVM_EXTS) and DYNAMIC_CALL_RE.search(text):
         for line in text.splitlines():
             if DYNAMIC_CALL_RE.search(line):
                 record.dynamic.update(QUOTED_IDENT_RE.findall(line))
@@ -1525,7 +1575,7 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     A watched name's references are complete only while the walk stays under
     the file cap; changed files are always indexed, even past it."""
     changed = _parse_changed(root, scope, warnings)
-    watched = set(scope.removed_idents)
+    watched = scope.removed_idents | scope.removed_jvm_idents
     for record in changed.values():
         if not _is_test_path(record.relpath):
             added = scope.added_lines.get(record.relpath, ())
@@ -1544,15 +1594,17 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
             manifests.append(path)
             continue
         rel = path.relative_to(root).as_posix()
-        ext = _source_ext(path)
-        if rel in changed or not ext:
+        reference = _is_reference_only(rel)
+        ext = path.suffix.lower() if reference else _source_ext(path)
+        if rel in changed or not (ext or reference):
             continue
         try:
             text = _read_source(path)
         except OSError:
             continue
         scanned += 1
-        record = _scan_file_scoped(rel, ext, text, watched, scope.removed_idents)
+        removed = scope.removed_idents | scope.removed_jvm_idents if _is_jvm(rel) else scope.removed_idents
+        record = _scan_file_scoped(rel, ext, text, watched, removed)
         if record is not None:
             records.append(record)
 
@@ -1561,7 +1613,10 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     for row in classify(records, collect_entry_points(root, manifests)):
         if row["line"] in scope.added_lines.get(row["path"], ()):
             row["diff_relation"] = "added"
-        elif row["keep_class"] == "candidate" and row["symbol"] in scope.removed_idents:
+        elif row["keep_class"] == "candidate" and (
+            row["symbol"] in scope.removed_idents
+            or (_is_jvm(row["path"]) and row["symbol"] in scope.removed_jvm_idents)
+        ):
             row["diff_relation"] = "orphaned"
         else:
             continue
