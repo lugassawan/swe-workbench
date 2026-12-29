@@ -110,7 +110,7 @@ MODEL_TIERS = {"haiku", "sonnet", "opus"}
 # actually on disk today (every agent uses its tier's DEFAULT_TIER_EFFORT). Mirrors MODEL_TIERS:
 # a new effort value on disk not also covered by MODEL_POLICY's exhaustive per-cell map would be
 # unreachable, since every cell already covers all 5 known efforts by construction.
-EFFORTS = {"high", "xhigh"}
+EFFORTS = {"high"}
 
 # Union of every comma-separated token across all agents/*.md `tools:` lines. Grows only
 # when an agent's frontmatter is edited to grant a new tool — not on every agent edit.
@@ -2146,12 +2146,12 @@ def test_model_policy_is_exhaustive_over_known_tiers_and_efforts(model_policy_du
 _TICKET_DEFAULT_MATRIX = {
     "anthropic": {
         "opus": ("claude-opus-5-5", "high"),
-        "sonnet": ("claude-sonnet-5-5", "xhigh"),
+        "sonnet": ("claude-sonnet-5-5", "high"),
         "haiku": ("claude-haiku-5-5", "high"),
     },
     "openai-codex": {
         "opus": ("gpt-6-astra", "high"),
-        "sonnet": ("gpt-6.1-terra", "xhigh"),
+        "sonnet": ("gpt-6.1-terra", "high"),
         "haiku": ("gpt-6-luna", "high"),
     },
     "zai": {

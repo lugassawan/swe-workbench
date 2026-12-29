@@ -8,7 +8,7 @@ Forward-looking convention for model assignment in swe-workbench agents. For the
 |---|---|---|---|
 | S (small) | `haiku` | Single-purpose fetch, format, or extract. Deterministic output from well-specified input. No cross-file reasoning or correctness judgment. | product-manager, tech-writer, test-writer, dependency-auditor |
 | M (medium) | `sonnet` | Mechanical but judgment-bearing. Must weigh trade-offs, apply a pattern catalog, or preserve an invariant across steps. | debugger, refactorer, performance-tuner, accessibility-auditor, product-designer |
-| L (large) | `sonnet` (default) or `opus` (promoted) | High-stakes reasoning. Security exploitability, multi-system architecture, or correctness in concurrent / distributed settings. | reviewer, security-auditor, architect, senior-engineer, migrator |
+| L (large) | `sonnet` (default) or `opus` (promoted) | High-stakes reasoning. Security exploitability, multi-system architecture, or correctness in concurrent / distributed settings. | reviewer, peer-reviewer, security-auditor, architect, senior-engineer, migrator |
 
 **Default:** when in doubt, start at Tier M (`sonnet`). Downgrade to haiku only after confirming the task is mechanical. Promote to opus via either gate below — this repo has no A/B harness or telemetry, so **reasoned promotion is the primary path**, not a fallback:
 
@@ -36,7 +36,7 @@ reasoning effort, alongside `model:`. Every agent declares the default for its t
 | Model alias | Default effort |
 |---|---|
 | `haiku` | `high` |
-| `sonnet` | `xhigh` |
+| `sonnet` | `high` |
 | `opus` | `high` |
 
 Skills have no `model:`/`effort:` field — they are injected as context into the invoking session
@@ -75,7 +75,9 @@ or security/correctness judgment?
 - A wrong judgment is a security clearance that ships a real, unnoticed vulnerability (security-auditor)
 - The agent is the explicit escalation target for an unresolved architectural fork another worker couldn't judge itself, and the escalation exists precisely because no other worker or reviewer in the pipeline can independently validate the trade-off analysis — criterion 3 (absence-detection), not 1+2 (senior-engineer)
 
-None of these apply on every PR — each is invoked occasionally by design, which is what keeps the frequency×delta veto from blocking the promotion.
+- The agent is the last automated gate before a change lands, so a miss has nothing downstream to catch it (peer-reviewer)
+
+Apart from peer-reviewer, none of these run on every PR — each is invoked occasionally by design, which is what keeps the frequency×delta veto from blocking the promotion. Peer-reviewer does run on every delivered PR (at most three reviews each) and clears the veto on the strength of being that last gate.
 
 ## When to revisit
 
@@ -91,6 +93,8 @@ Revert an opus agent to sonnet when:
 - 14 days pass with no case where the extra reasoning depth visibly changed the outcome versus a comparable sonnet run.
 - The forcing function that justified the promotion no longer applies (e.g. a downstream gate was added that now catches what previously shipped silently).
 - PR description must note the reversion and cite which of the two conditions triggered it.
+
+Re-audit every agent's `model:` and `effort:` on a new model generation: the values describe the models they were chosen against. Start from the vendor's recommended effort for the new model, not from the old setting.
 
 Flag concentration in telemetry: if any single agent exceeds 15% of session token spend for more than 3 days, open a cost-audit follow-up issue.
 
@@ -115,7 +119,7 @@ reproduces this matrix:
 | Tier | anthropic | openai-codex | zai | google / antigravity |
 |---|---|---|---|---|
 | opus | `claude-opus-5-5:high` | `gpt-6-astra:high` | `glm-5.3:max` | `gemini-4-argon:high` (or `gemini-3.1-pro-preview:high`) |
-| sonnet | `claude-sonnet-5-5:xhigh` | `gpt-6.1-terra:xhigh` | `glm-5.3:high` | `gemini-3.8-flash:high` (or `gemini-3.7-flash:high`) |
+| sonnet | `claude-sonnet-5-5:high` | `gpt-6.1-terra:high` | `glm-5.3:high` | `gemini-3.8-flash:high` (or `gemini-3.7-flash:high`) |
 | haiku | `claude-haiku-5-5:high` | `gpt-6-luna:high` | `glm-5.3-flash:high` | `gemini-3.5-flash-lite:high` |
 
 Each advance is reviewed per tier, not applied uniformly — a tier with no real successor in the

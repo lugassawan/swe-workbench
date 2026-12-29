@@ -89,7 +89,7 @@ const ZAI_OPUS_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
 };
 
 /** Sonnet's half of the same real-rung bias: every value is `low` or `high`, biased toward the
- *  shallower end so sonnet's nominal default ("xhigh") dispatches as real `high` — strictly
+ *  shallower end so sonnet's nominal default ("high") dispatches as real `high` — strictly
  *  shallower than opus's `max` at every matching nominal effort. Nominal `max` is deliberately
  *  capped at real `high` here rather than let through as `max`: the Full dispatch profile forces
  *  every declared effort to portable `max` (pi/extensions/dispatch-profile.ts), and zai opus and
@@ -170,7 +170,7 @@ export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<Mo
  *  truth, not two. */
 export const DEFAULT_TIER_EFFORT: Readonly<Record<ModelTier, Effort>> = {
   opus: "high",
-  sonnet: "xhigh",
+  sonnet: "high",
   haiku: "high",
 };
 

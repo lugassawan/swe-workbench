@@ -2,7 +2,7 @@
 name: conflict-resolver
 description: Conflict-resolution advisor — reads both sides of a merge/rebase conflict, and recommends keep-mine/keep-main/manual with rationale. Invoke per conflicting file from workflow-branch-sync
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-version-control

@@ -3549,7 +3549,7 @@ _PARENT_BY_PROVIDER = {
     "google": {"provider": "google", "id": "gemini-3.7-flash", "thinking": "medium"},
     "antigravity": {"provider": "antigravity", "id": "gemini-3.7-flash", "thinking": "medium"},
 }
-_DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "xhigh", "haiku": "high"}
+_DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "high", "haiku": "high"}
 
 # The default matrix, expected (model id, thinking) per (provider, tier), fed
 # through DEFAULT_TIER_EFFORT — same source of truth as test_pi_contract.py's
@@ -3558,12 +3558,12 @@ _DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "xhigh", "haiku": "high"}
 _EXPECTED_DEFAULT_CELL = {
     "anthropic": {
         "opus": ("claude-opus-5-5", "high"),
-        "sonnet": ("claude-sonnet-5-5", "xhigh"),
+        "sonnet": ("claude-sonnet-5-5", "high"),
         "haiku": ("claude-haiku-5-5", "high"),
     },
     "openai-codex": {
         "opus": ("gpt-6-astra", "high"),
-        "sonnet": ("gpt-6.1-terra", "xhigh"),
+        "sonnet": ("gpt-6.1-terra", "high"),
         "haiku": ("gpt-6-luna", "high"),
     },
     "zai": {
