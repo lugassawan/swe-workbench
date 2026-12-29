@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import pytest
 
-from test_dead_code_scan_script import _find, _load_module, _run, _scan, _write
+from test_dead_code_scan_script import ROOT, _env, _find, _load_module, _run, _scan, _write
 
 MODULE = _load_module()
 
@@ -483,3 +487,59 @@ def test_jvm_keywords_are_stoplisted_for_jvm_paths_only():
     assert java.removed_jvm_idents == {"load"}
     python = MODULE.derive_scope(_removal("a.py", "public = String"))
     assert python.removed_idents == {"public", "String"}
+
+
+# ── Unanalysed sources and LSP ───────────────────────────────────────────────
+
+
+def _unanalysed(envelope):
+    return [w["message"] for w in envelope["warnings"] if w["code"] == "unanalysed-source"]
+
+
+def test_unsupported_language_is_named_and_envelope_stays_valid(tmp_path):
+    _write(tmp_path, "src/Orders.cs", "class Orders {}\n")
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"])
+    envelope = json.loads(proc.stdout)
+    [message] = _unanalysed(envelope)
+    assert "C#" in message
+    assert envelope["status"] == "ok"
+    checked = subprocess.run(
+        [sys.executable, str(ROOT / "bin" / "swe-workbench-result-check"), "swb.dead-code-scan/1"],
+        input=proc.stdout, capture_output=True, text=True, env=_env(),
+    )
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_unparsed_jvm_file_is_named(tmp_path):
+    _write(tmp_path, "src/main/java/Broken.java", "class Broken {\n")
+    _, envelope = _scan(tmp_path)
+    [message] = _unanalysed(envelope)
+    assert "src/main/java/Broken.java" in message
+    assert envelope["status"] == "ok"
+
+
+def test_diff_mode_warns_only_when_a_changed_file_is_affected(tmp_path):
+    _write(tmp_path, "Legacy.cs", "class Legacy {}\n")
+    _write(tmp_path, "src/main/java/Broken.java", "class Broken {\n")
+    _write(tmp_path, "mod.py", "def f():\n    pass\n")
+    patch = _write(tmp_path, "change.diff", _new_file_diff({"mod.py": "def f():\n    pass\n"}))
+    _, envelope = _scan(tmp_path, "--diff-from", str(patch))
+    assert _unanalysed(envelope) == []
+    patch.write_text(_removal("Legacy.cs", "class Old {}") + _new_file_diff({"src/main/java/Broken.java": "class Broken {\n"}))
+    _, envelope = _scan(tmp_path, "--diff-from", str(patch))
+    [message] = _unanalysed(envelope)
+    assert "C#" in message and "Broken.java" in message
+
+
+def test_lsp_verification_skips_jvm_rows_before_counting(tmp_path, monkeypatch):
+    log = tmp_path / "calls"
+    stub = _write(tmp_path, "lsp", f'#!/bin/sh\necho "$2" >> "{log}"\necho "no anchor"\n')
+    stub.chmod(0o755)
+    monkeypatch.setenv("SWB_DEAD_CODE_LSP_BIN", str(stub))
+    row = lambda path: {"keep_class": "candidate", "kind": "class", "path": path, "line": 1, "symbol": "S"}
+    rows = [row(f"A{i}.java") for i in range(MODULE.MAX_LSP_VERIFIES + 1)] + [row("mod.py")]
+    warnings = []
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    MODULE.lsp_verify(tmp_path, rows, warnings)
+    assert log.read_text().splitlines() == [f"{tmp_path}/mod.py:1"]
+    assert warnings == []

@@ -17,6 +17,12 @@ below always runs so every candidate carries reference evidence):
   3. an in-process one-pass identifier index (the "grep" funnel) — never a
      subprocess per candidate.
 
+Java and Kotlin get a structural pass (types, direct members, Kotlin top-level
+functions) instead of line rules. XML, properties, YAML, `META-INF`, build,
+Groovy and Scala files are references only, seen by JVM definitions alone. JVM
+rows are never LSP-verified. Public API is a safe-keep only inside a published
+library (a publish marker in the module or an ancestor build file).
+
 Determinism floor vs judgment: the script owns mechanism only — funnel
 selection, structural safe-keep detection (exports, CLI entry points, dynamic
 references), the `dead-code: keep <reason>` marker, and adjacent-comment
@@ -42,7 +48,8 @@ appears on a deleted non-test line); rows with neither are not emitted.
 Exit 0 with a valid envelope even when candidates were found — findings are
 not failures. "partial" plus a warning reports degradation (file cap hit, LSP
 error mid-scan, native tool failure, a diff path not found under the root); designed fallbacks (tool absent) stay
-"ok". Non-zero exit means the scan could not run at all; stdout stays empty
+"ok", as does "unanalysed-source", which names what was not checked
+(unsupported languages, unparsed JVM files). Non-zero exit means the scan could not run at all; stdout stays empty
 and the diagnostic goes to stderr.
 """
 
@@ -90,6 +97,14 @@ JVM_EXTS = {".java", ".kt"}
 SOURCE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".go", ".rb", ".rs", ".sh", ".bash", *JVM_EXTS,
+}
+# Source in languages the funnel cannot read: named, never silently passed.
+UNANALYSED_LANGUAGES = {
+    ".c": "C", ".h": "C/C++", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++", ".cs": "C#",
+    ".fs": "F#", ".m": "Objective-C", ".mm": "Objective-C", ".swift": "Swift", ".dart": "Dart",
+    ".php": "PHP", ".scala": "Scala", ".groovy": "Groovy", ".clj": "Clojure", ".ex": "Elixir",
+    ".exs": "Elixir", ".erl": "Erlang", ".hs": "Haskell", ".elm": "Elm", ".jl": "Julia", ".lua": "Lua",
+    ".r": "R", ".zig": "Zig", ".vue": "Vue", ".svelte": "Svelte", ".sol": "Solidity", ".ps1": "PowerShell",
 }
 # Never define anything; they keep JVM code alive (framework wiring, registrations).
 REFERENCE_ONLY_EXTS = {".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle"}
@@ -764,7 +779,7 @@ def _is_test_path(rel: str) -> bool:
     return TEST_PATH_RE.search(rel) is not None
 
 
-def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
+def walk_files(root: Path, max_files: int, warnings: list, unanalysed: set[str] | None = None) -> list[Path]:
     """Sources, manifests and reference-only files under `root`. Each family has
     its own cap, so JVM and reference files never displace another language's.
     Reference-only files are dropped when there is no JVM source to keep alive."""
@@ -779,6 +794,8 @@ def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
         for name in sorted(filenames):
             path = Path(dirpath) / name
             suffix = path.suffix.lower()
+            if unanalysed is not None and suffix in UNANALYSED_LANGUAGES:
+                unanalysed.add(UNANALYSED_LANGUAGES[suffix])
             reference = _is_reference_only(below + name)
             bucket = "reference" if reference else "jvm" if suffix in JVM_EXTS else "base"
             if counts[bucket] >= max_files:
@@ -801,6 +818,20 @@ def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
     if any(count >= max_files for count in counts.values()):
         warnings.append(_warning("file-cap", f"file cap {max_files} reached; scan truncated"))
     return files + references
+
+
+def _warn_unanalysed(languages: set[str], records: list[FileRecord], warnings: list) -> None:
+    """Say what a clean result does not cover. Designed coverage limits are not
+    degradation, so the status stays "ok"."""
+    parts = []
+    if languages:
+        parts.append(f"unsupported language(s): {', '.join(sorted(languages))}")
+    unparsed = sorted(r.relpath for r in records if r.unparsed)
+    if unparsed:
+        shown = ", ".join(unparsed[:5]) + (f" (+{len(unparsed) - 5} more)" if len(unparsed) > 5 else "")
+        parts.append(f"{len(unparsed)} JVM file(s) with unbalanced braces: {shown}")
+    if parts:
+        warnings.append(_warning("unanalysed-source", f"not checked for dead code — {'; '.join(parts)}"))
 
 
 class EntryPoints:
@@ -1332,7 +1363,9 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
     bin_path = _lsp_bin()
     verified = resolved = 0  # verified counts calls (the cap); resolved counts anchors the server answered
     for row in list(rows):  # snapshot: rows are removed mid-verification
-        if row["keep_class"] != "candidate" or row["kind"] not in ("function", "method", "class"):
+        # JVM rows are skipped before counting, so they cannot use up the cap or
+        # abort the other languages' checks.
+        if row["keep_class"] != "candidate" or row["kind"] not in ("function", "method", "class") or _is_jvm(row["path"]):
             continue
         if verified >= MAX_LSP_VERIFIES:
             warnings.append(_warning("lsp-cap", f"LSP verification capped at {MAX_LSP_VERIFIES} candidates"))
@@ -1575,6 +1608,12 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     A watched name's references are complete only while the walk stays under
     the file cap; changed files are always indexed, even past it."""
     changed = _parse_changed(root, scope, warnings)
+    languages = {
+        UNANALYSED_LANGUAGES[suffix]
+        for rel in scope.paths
+        if (suffix := posixpath.splitext(rel)[1].lower()) in UNANALYSED_LANGUAGES and not _is_excluded(rel)
+    }
+    _warn_unanalysed(languages, list(changed.values()), warnings)
     watched = scope.removed_idents | scope.removed_jvm_idents
     for record in changed.values():
         if not _is_test_path(record.relpath):
@@ -1660,8 +1699,10 @@ def _envelope(
 def scan_root(root: str, funnel: str = "auto", max_files: int = DEFAULT_MAX_FILES) -> dict:
     rootp = Path(root).resolve()
     warnings: list[dict] = []
-    files = walk_files(rootp, max_files, warnings)
+    languages: set[str] = set()
+    files = walk_files(rootp, max_files, warnings, languages)
     records = [r for r in (parse_file(rootp, p) for p in files) if r]
+    _warn_unanalysed(languages, records, warnings)
     entries = collect_entry_points(rootp, files)
     _apply_library_exports(rootp, records)
     rows = classify(records, entries)
