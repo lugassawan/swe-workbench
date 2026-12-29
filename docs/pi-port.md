@@ -131,7 +131,8 @@ golden-inventory ratchet standing in for the type safety a generation step would
   hardcoded `MODEL_POLICY` table in reviewed source (`pi/extensions/model-policy.ts`) — a real
   exfiltration primitive avoided, not the design that originally shipped. That table itself later
   moved from substring/shortest-match resolution to exact-id resolution, and gained a portable
-  `effort:` -> effective-thinking-level axis — `docs/task-dispatch.md` has the current design.
+  `effort:` -> effective-thinking-level axis; it has since moved again, from exact ids to
+  newest-in-family selectors — `docs/task-dispatch.md` has the current design.
 - **Tier-2 tool set landed as 2 of 5 originally promised.** Only `ask_user_question`
   (`ask-user.ts`) and `task` (`subagent.ts`) are registered Pi tools today. A Pi-registered `LSP`
   tool was one of the tools scoped and then dropped — §3 above records why (the capability moved

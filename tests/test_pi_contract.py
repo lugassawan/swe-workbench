@@ -1615,7 +1615,7 @@ def test_phase_flip_and_model_select_runtime():
         "approval must pick the newest sonnet-row model on offer"
     )
     assert dumped["executeReleasesGate"] is True
-    assert "--models scope" in dumped["scopeMissWarning"], (
+    assert "--models or enabledModels" in dumped["scopeMissWarning"], (
         "a flip blocked by scoping must say that only scoped models were considered"
     )
     assert dumped["scopedFlip"] == "google/gemini-2.5-pro-preview", (

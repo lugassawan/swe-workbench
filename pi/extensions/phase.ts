@@ -55,7 +55,7 @@ export function registerPhase(pi: ExtensionAPI, _root: string): void {
     const id = pickModel(selectors, models.map((m) => m.id));
     const model = models.find((m) => m.id === id);
     if (model === undefined) {
-      warn(`on ${provider}, but none of its ${toPhase}-phase models (${selectors.join(", ")}) are ${poolSource === "scoped" ? "in the --models scope" : "available"}`);
+      warn(`on ${provider}, but none of its ${toPhase}-phase models (${selectors.join(", ")}) are ${poolSource === "scoped" ? "in the model scope (--models or enabledModels)" : "available"}`);
       return undefined;
     }
     ourFlip = true;
