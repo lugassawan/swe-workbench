@@ -779,7 +779,11 @@ def test_every_kotlin_modifier_keeps_the_annotation(tmp_path, modifier):
     assert rows["handler"]["keep_class"] == "safe-keep"
 
 
-@pytest.mark.parametrize("rel, line", [("src/A.java", "void setA(]\n"), ("src/A.kt", "fun setA(]\n")])
+@pytest.mark.parametrize("rel, line", [
+    ("src/A.java", "void setA(]\n"), ("src/A.kt", "fun setA(]\n"),
+    ("src/A.java", "void setA(@()\n"), ("src/A.kt", "fun setA(@()\n"),
+    ("src/A.java", "void setA(@a.()\n"),
+])
 def test_mismatched_brackets_after_setters_are_scanned_in_linear_time(tmp_path, rel, line):
     _write(tmp_path, rel, "class A {\n" + line * 40_000 + "}\n")
     proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)

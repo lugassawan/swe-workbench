@@ -378,6 +378,7 @@ JVM_NON_REGISTERING = {
 }
 SERIALIZATION_HOOKS = {"readObject", "writeObject", "readResolve", "writeReplace", "readObjectNoData"}
 ACCESSOR_RE = re.compile(r"^(get|is|set)[A-Z_$]")
+MAX_PARAMETER_TOKENS = 200
 # Called by the JDK or a common interface, usually without the name appearing.
 JDK_CALLBACKS = {
     "toString", "hashCode", "equals", "compareTo", "compare", "run", "call", "close", "iterator",
@@ -502,7 +503,8 @@ class _JvmWalk:
         if accessor.group(1) != "set":
             return empty
         depth = angle = 0
-        for j in range(i + 1, len(self.tokens)):  # no slice: that copies the tail per setter
+        # Bounded: no input can turn one scan per setter into a quadratic one.
+        for j in range(i + 1, min(len(self.tokens), i + 1 + MAX_PARAMETER_TOKENS)):
             tok = self.tokens[j]
             depth += (tok in ("(", "[")) - (tok in (")", "]"))  # as `_step` counts, or this overruns
             angle += (tok == "<") - (tok == ">")
@@ -510,7 +512,7 @@ class _JvmWalk:
                 break
             if tok == "," and depth == 1 and not angle:
                 return False
-        return not empty
+        return not empty  # past the bound, keeping is the safe answer
 
     def _annotation(self, i: int) -> int:
         j = i + 1
@@ -525,6 +527,8 @@ class _JvmWalk:
         while self._at(j + 1) == ".":
             j += 2
         name = self._at(j)
+        if not name.replace("$", "_").isidentifier():
+            return j  # not a name: `_step` must still see it, or bracket counts drift
         if not self.paren:
             self.annotations.append(name)
         elif self.pending and self.pending.hit and name not in JVM_NON_REGISTERING:
