@@ -328,12 +328,15 @@ def _read_source(path: Path) -> str:
 # files get a brace-tracking token walk: types, direct members of type bodies,
 # and Kotlin top-level functions. Constructors and enum constants are skipped.
 
-# Scanned files are untrusted: every alternation here has exactly one way to match
-# a given character, or an unterminated literal backtracks exponentially.
-_JVM_STRING = r'"(?:\\[^\n]|[^"\\\n])*"'
-_KOTLIN_QUOTED = r'"(?:\\[^\n]|[^"\\\n])*"'
-_KOTLIN_BRACES = rf'(?:[^{{}}"\n]|{_KOTLIN_QUOTED}|\{{[^{{}}"\n]*\}})*'
-_KOTLIN_STRING = rf'"(?:\\[^\n]|\$\{{{_KOTLIN_BRACES}\}}|\$(?!\{{)|[^"\\\n$])*"'
+# Scanned files are untrusted, so lexing must stay linear: each alternation has
+# one way to match a character, and closing quotes are optional, because a literal
+# that can fail makes every later opener rescan the same tail. Template
+# expressions are bounded for the same reason; a longer one ends the literal and
+# the file at worst reports as unparsed.
+_JVM_STRING = r'"(?:\\[^\n]|[^"\\\n])*"?'
+_KOTLIN_QUOTED = r'"(?:\\[^\n]|[^"\\\n]){0,100}"'
+_KOTLIN_BRACES = rf'(?:[^{{}}"\n]|{_KOTLIN_QUOTED}|\{{[^{{}}"\n]{{0,100}}\}}){{0,100}}'
+_KOTLIN_STRING = rf'"(?:\\[^\n]|\$\{{{_KOTLIN_BRACES}\}}|\$(?!\{{)|[^"\\\n$])*"?'
 _JVM_CHAR = r"'(?:\\[^'\n]+|[^'\\\n])'"
 # One level of nesting; the inner comment stops at another `/*` to stay linear.
 _KOTLIN_COMMENT = r"/\*(?:/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|.)*?(?:\*/|\Z)"
@@ -347,7 +350,7 @@ def _jvm_lexer(block_comment: str, text_block: str, string: str) -> re.Pattern:
 
 
 JVM_LEXERS = {
-    ".java": _jvm_lexer(r"/\*.*?(?:\*/|\Z)", r'"""(?:\\.|[^\\])*?(?:"""|\Z)', _JVM_STRING),
+    ".java": _jvm_lexer(r"/\*.*?(?:\*/|\Z)", r'"""(?:\\(?:.|\Z)|[^\\])*?(?:"""|\Z)', _JVM_STRING),
     # Kotlin block comments nest, and raw strings take no escapes.
     ".kt": _jvm_lexer(_KOTLIN_COMMENT, r'""".*?(?:"""(?!")|\Z)', _KOTLIN_STRING),
 }
@@ -617,16 +620,25 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
     for m in IDENT_RE.finditer(lexer.sub(lambda m: _blank(m) if m.group("comment") else m.group(0), text)):
         if m.group(0) in uses:
             uses[m.group(0)].append(m.start())
+    # Same-name overload declarations are not calls.
+    called = {name for name, ats in uses.items() if any(at not in walk.name_offsets[name] for at in ats)}
+    notes: dict[int, str] = {}
+    markers: dict[int, re.Match | None] = {}
     for hit, top in walk.defs:
-        hit.note = _comment_text_above(lines, top, ("//", "/*", "*"))
-        marker = MARKER_RE.search(hit.note) or MARKER_RE.search(lines[hit.line - 1])
+        if top not in notes:
+            notes[top] = _comment_text_above(lines, top, ("//", "/*", "*"))
+        hit.note = notes[top]
+        if hit.line not in markers:
+            markers[hit.line] = MARKER_RE.search(lines[hit.line - 1])
+        marker = MARKER_RE.search(hit.note) or markers[hit.line]
         if marker:
             hit.marker_reason = marker.group(1).strip()
         if hit.kind == "class":  # a type's own body (constructor, logger) does not make it used
             start, end = walk.spans[hit]
-            hit.self_used = any(not start <= at <= end for at in uses[hit.name])
-        else:  # same-name overload declarations are not calls
-            hit.self_used = any(at not in walk.name_offsets[hit.name] for at in uses[hit.name])
+            ats = uses[hit.name]  # ascending, so the ends tell whether any use is outside
+            hit.self_used = bool(ats) and (ats[0] < start or ats[-1] > end)
+        else:
+            hit.self_used = hit.name in called
     return [hit for hit, _ in walk.defs]
 
 
@@ -952,9 +964,10 @@ def collect_entry_points(root: Path, files: list[Path]) -> EntryPoints:
 # so no XML parser. `java-library` alone is not a publish marker.
 
 BUILD_FILE_NAMES = ("pom.xml", "build.gradle", "build.gradle.kts")
+XML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 # Strings are matched first and kept: `"**/*.kt"` does not open a comment.
-BUILD_COMMENT_RE = re.compile(
-    r"""("(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*')|<!--.*?(?:-->|\Z)|/\*.*?(?:\*/|\Z)|//[^\n]*""",
+GRADLE_COMMENT_RE = re.compile(
+    r"""("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?)|/\*.*?(?:\*/|\Z)|//[^\n]*""",
     re.DOTALL,
 )
 PUBLISH_MARKER_RE = re.compile(
@@ -965,17 +978,34 @@ PUBLISH_MARKER_RE = re.compile(
 APPLICATION_MARKER_RE = re.compile(
     r"<artifactId>\s*spring-boot-maven-plugin|<packaging>\s*war\s*<"
     r"|(?:\bid\b\s*(?:\(\s*)?|\bplugin\s*[:=]\s*)[\"'](?:org\.springframework\.boot|application|war)[\"']"
-    r"|^[ \t]*(?:`application`|application|war)[ \t\r]*$|^[ \t]*application\s*\{"
-    r"|alias\(\s*libs\.plugins\.[\w.]*spring[\w.]*boot",
+    r"|^[ \t]*(?:`application`|application|war)[ \t\r]*$|^[ \t]*application\s*\{",
     re.MULTILINE,
 )
 
 
+CATALOG_ALIAS_RE = re.compile(r"alias\(\s*libs\.plugins\.([\w.]*)")
+
+
+def _is_application(build: str) -> bool:
+    if APPLICATION_MARKER_RE.search(build):
+        return True
+    for alias in CATALOG_ALIAS_RE.findall(build):
+        at = alias.find("spring")
+        if at >= 0 and "boot" in alias[at:]:
+            return True
+    return False
+
+
 def _build_text(path: Path, real_root: Path) -> str:
-    if not _readable_inside(path, real_root):
+    # Resolved, not just lstat'ed: a symlinked parent (`buildSrc`) can leave the root.
+    if not _readable_inside(path, real_root) or not path.resolve().is_relative_to(real_root):
         return ""
     try:
-        text = BUILD_COMMENT_RE.sub(lambda m: m.group(1) or "", _read_source(path))
+        text = _read_source(path)
+        if path.suffix == ".xml":
+            text = XML_COMMENT_RE.sub("", text)
+        else:
+            text = GRADLE_COMMENT_RE.sub(lambda m: m.group(1) or "", text)
     except OSError:
         return ""
     return "\n".join(line for line in text.split("\n") if "apply false" not in line)
@@ -989,11 +1019,12 @@ def _apply_library_exports(root: Path, records: list[FileRecord]) -> None:
     if not jvm:
         return
     real_root = root.resolve()
-    cache: dict[str, str] = {}
+    cache: dict[str, tuple[bool, bool]] = {}
 
-    def build(directory: str) -> str:
+    def markers(directory: str) -> tuple[bool, bool]:  # (application, publishes), once per directory
         if directory not in cache:
-            cache[directory] = "\n".join(_build_text(root / directory / n, real_root) for n in BUILD_FILE_NAMES)
+            text = "\n".join(_build_text(root / directory / n, real_root) for n in BUILD_FILE_NAMES)
+            cache[directory] = (_is_application(text), PUBLISH_MARKER_RE.search(text) is not None)
         return cache[directory]
 
     convention_publishes = any(
@@ -1006,9 +1037,7 @@ def _apply_library_exports(root: Path, records: list[FileRecord]) -> None:
         parts = record.relpath.split("/")[:-1]
         chain = ["/".join(parts[:n]) for n in range(len(parts), -1, -1)]  # nearest first
         module = next((d for d in chain if any((root / d / n).is_file() for n in BUILD_FILE_NAMES)), "")
-        library = not APPLICATION_MARKER_RE.search(build(module)) and (
-            convention_publishes or any(PUBLISH_MARKER_RE.search(build(d)) for d in chain)
-        )
+        library = not markers(module)[0] and (convention_publishes or any(markers(d)[1] for d in chain))
         if not library:
             for hit in record.defs:
                 hit.exported = False

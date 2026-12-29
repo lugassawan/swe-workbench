@@ -543,3 +543,39 @@ def test_lsp_verification_skips_jvm_rows_before_counting(tmp_path, monkeypatch):
     MODULE.lsp_verify(tmp_path, rows, warnings)
     assert log.read_text().splitlines() == [f"{tmp_path}/mod.py:1"]
     assert warnings == []
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("src/A.java", '\\"""\n' * 40_000 + "\\"),
+    ("src/A.java", '"' + '\\"' * 60_000),
+    ("src/A.kt", '"' + '\\"' * 60_000),
+    ("src/A.kt", '("${" + \'"a" \')' * 20_000),
+    ("src/A.java", "class A {\n" + "void f() {}\n" * 30_000 + "}\n"),
+    ("src/A.java", "class A {}\n" * 30_000),
+    ("src/A.java", "class A { " + "void f() {} " * 30_000 + "}\n"),
+    ("src/A.java", "// note\n" * 3_000 + "class A {} " * 10_000),
+    ("src/A.kt", "fun a " * 40_000),
+    ("lib/build.gradle", '"' + '\\"' * 60_000),
+    ("lib/build.gradle", "alias(libs.plugins." + "spring" * 20_000),
+], ids=[
+    "java-text-block", "java-escaped-quotes", "kotlin-escaped-quotes", "kotlin-open-templates", "overloads",
+    "same-name-types", "one-long-line", "long-comment-block", "kotlin-headerless-fun", "build-escaped-quotes",
+    "version-catalog-alias",
+])
+def test_more_hostile_input_is_scanned_in_linear_time(tmp_path, rel, text):
+    for i in range(3):
+        _write(tmp_path, f"lib/src/main/java/x/Api{i}.java", LIB)
+    _write(tmp_path, rel, text)
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("link", ["buildSrc", "build.gradle"])
+def test_build_files_outside_the_root_are_not_read(tmp_path, link):
+    outside = tmp_path / "outside"
+    _write(outside, "build.gradle", "plugins { id 'maven-publish' }\n")
+    root = tmp_path / "repo"
+    _write(root, "src/main/java/x/Api.java", LIB)
+    (root / link).symlink_to(outside if link == "buildSrc" else outside / "build.gradle")
+    _, envelope = _scan(root)
+    assert _find(envelope["data"]["candidates"], "Api")["keep_class"] == "candidate"
