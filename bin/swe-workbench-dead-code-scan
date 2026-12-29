@@ -128,7 +128,7 @@ TEST_PATH_RE = re.compile(
 )
 
 IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
-MARKER_RE = re.compile(r"dead-code:\s*keep\s+(.+?)\s*$")
+MARKER_RE = re.compile(r"dead-code:\s*keep\s+(\S.*)")  # no `\s*$` tail: it backtracks quadratically
 DUNDER_RE = re.compile(r"^__\w+__$")
 RUST_PUB_RE = re.compile(r"pub\s")  # bare `pub` only — pub(crate)/pub(super) are not external API
 # `#[`/`#![` is a Rust attribute, not a comment.
@@ -622,11 +622,13 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
             uses[m.group(0)].append(m.start())
     # Same-name overload declarations are not calls.
     called = {name for name, ats in uses.items() if any(at not in walk.name_offsets[name] for at in ats)}
+    # Only comment-only lines make a note: `/**/class A {}` is code.
+    above = ["" if blanked.strip() else line for line, blanked in zip(lines, code.split("\n"))]
     notes: dict[int, str] = {}
     markers: dict[int, re.Match | None] = {}
     for hit, top in walk.defs:
         if top not in notes:
-            notes[top] = _comment_text_above(lines, top, ("//", "/*", "*"))
+            notes[top] = _comment_text_above(above, top, ("//", "/*", "*"))
         hit.note = notes[top]
         if hit.line not in markers:
             markers[hit.line] = MARKER_RE.search(lines[hit.line - 1])
@@ -1011,7 +1013,7 @@ def _build_text(path: Path, real_root: Path) -> str:
     return "\n".join(line for line in text.split("\n") if "apply false" not in line)
 
 
-def _apply_library_exports(root: Path, records: list[FileRecord]) -> None:
+def _apply_library_exports(root: Path, records: list[FileRecord], walked: list[Path]) -> None:
     """Keep `exported` on JVM definitions only inside a published library: a
     publish marker in the module or an ancestor build file, unless the module
     itself is marked as an application."""
@@ -1029,9 +1031,9 @@ def _apply_library_exports(root: Path, records: list[FileRecord]) -> None:
 
     convention_publishes = any(
         PUBLISH_MARKER_RE.search(_build_text(path, real_root))
-        for name in ("buildSrc", "build-logic")
-        for path in (root / name).rglob("*")
-        if path.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
+        for path in walked  # never follows a symlinked directory, and is capped
+        if {"buildSrc", "build-logic"}.intersection(path.relative_to(root).parts)
+        and path.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
     )
     for record in jvm:
         parts = record.relpath.split("/")[:-1]
@@ -1657,7 +1659,8 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     records = list(changed.values())
     manifests: list[Path] = []
     scanned = len(changed)
-    for path in walk_files(root, max_files, warnings):
+    walked = walk_files(root, max_files, warnings)
+    for path in walked:
         if path.name in MANIFEST_NAMES:
             manifests.append(path)
             continue
@@ -1676,7 +1679,7 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
         if record is not None:
             records.append(record)
 
-    _apply_library_exports(root, records)
+    _apply_library_exports(root, records, walked)
     rows: list[dict] = []
     for row in classify(records, collect_entry_points(root, manifests)):
         if row["line"] in scope.added_lines.get(row["path"], ()):
@@ -1733,7 +1736,7 @@ def scan_root(root: str, funnel: str = "auto", max_files: int = DEFAULT_MAX_FILE
     records = [r for r in (parse_file(rootp, p) for p in files) if r]
     _warn_unanalysed(languages, records, warnings)
     entries = collect_entry_points(rootp, files)
-    _apply_library_exports(rootp, records)
+    _apply_library_exports(rootp, records, files)
     rows = classify(records, entries)
 
     parts: list[str] = []

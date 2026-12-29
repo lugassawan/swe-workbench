@@ -579,3 +579,33 @@ def test_build_files_outside_the_root_are_not_read(tmp_path, link):
     (root / link).symlink_to(outside if link == "buildSrc" else outside / "build.gradle")
     _, envelope = _scan(root)
     assert _find(envelope["data"]["candidates"], "Api")["keep_class"] == "candidate"
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("src/A.java", "/**/class A{}\n" * 30_000),
+    ("src/A.java", "// dead-code: keep x" + " " * 60_000 + "y\nclass A {}\n"),
+    ("mod.py", "def f():  # dead-code: keep x" + " " * 60_000 + "y\n    pass\n"),
+], ids=["code-after-comment", "jvm-marker-whitespace", "python-marker-whitespace"])
+def test_long_comments_and_markers_are_scanned_in_linear_time(tmp_path, rel, text):
+    _write(tmp_path, rel, text)
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_symlinked_convention_dir_is_not_walked(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    _write(outside, "a.gradle", "plugins { id 'maven-publish' }\n")
+    root = tmp_path / "repo"
+    _write(root, "src/main/java/x/Api.java", LIB)
+    (root / "buildSrc").symlink_to(outside)
+    seen = []
+    real = MODULE._build_text
+    monkeypatch.setattr(MODULE, "_build_text", lambda path, real_root: seen.append(path) or real(path, real_root))
+    MODULE.scan_root(str(root), funnel="grep")
+    assert not [p for p in seen if "buildSrc" in p.parts]
+
+
+def test_code_line_after_a_block_comment_is_not_a_note():
+    text = "/* dead-code: keep wrong */ class A {}\nclass B {}\n"
+    defs = {d.name: d for d in MODULE.parse_text("src/A.java", ".java", text).defs}
+    assert defs["A"].marker_reason and defs["B"].marker_reason is None
