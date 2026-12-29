@@ -49,6 +49,7 @@ and the diagnostic goes to stderr.
 from __future__ import annotations
 
 import argparse
+import bisect
 import configparser
 import glob
 import json
@@ -85,10 +86,17 @@ EXCLUDED_DIRS = {
     "target", "coverage", ".superpowers", ".rimba", ".claude", ".cache",
 }
 
+JVM_EXTS = {".java", ".kt"}
 SOURCE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".go", ".rb", ".rs", ".sh", ".bash",
+    ".go", ".rb", ".rs", ".sh", ".bash", *JVM_EXTS,
 }
+# Names that are build output at any depth but ordinary package names (hexagonal
+# `port/out`) below a JVM source root.
+PACKAGE_SAFE_DIRS = {"out", "build", "target", "dist", "coverage"}
+JVM_SOURCE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:java|kotlin)/")
+JVM_SOURCE_SET_RE = re.compile(r"(?:^|/)src/([^/]+)/(?:java|kotlin|groovy|scala|resources)/")
+JVM_TEST_FALLBACK_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:Test|Tests|TestCase|IT)\.(?:java|kt|kts|groovy|scala)$")
 
 # Manifests walked alongside sources: they declare entry points the text index
 # can never see referenced.
@@ -180,7 +188,7 @@ class DefHit:
 
 
 class FileRecord:
-    __slots__ = ("relpath", "idents", "dynamic", "defs", "all_names")
+    __slots__ = ("relpath", "idents", "dynamic", "defs", "all_names", "unparsed")
 
     def __init__(self, relpath):
         self.relpath = relpath
@@ -188,6 +196,7 @@ class FileRecord:
         self.dynamic: set[str] = set()
         self.defs: list[DefHit] = []
         self.all_names: set[str] = set()
+        self.unparsed = False  # JVM file whose structure could not be followed
 
 
 def _comment_text_above(lines: list[str], idx: int, comment_prefixes: tuple[str, ...]) -> str:
@@ -291,6 +300,239 @@ def _read_source(path: Path) -> str:
     return path.read_bytes().decode("utf-8", errors="replace")
 
 
+# ── JVM structural pass (Java, Kotlin) ─────────────────────────────────────
+#
+# Line rules cannot tell `return find(id);` from an interface method, so JVM
+# files get a brace-tracking token walk: types, direct members of type bodies,
+# and Kotlin top-level functions. Constructors and enum constants are skipped.
+
+_JVM_STRING = r'"(?:\\.|\$\{(?:[^{}"\n]|"(?:\\.|[^"\\\n])*")*\}|[^"\\\n])*"'
+_JVM_CHAR = r"'(?:\\[^'\n]+|[^'\\\n])'"
+
+
+def _jvm_lexer(block_comment: str, text_block: str) -> re.Pattern:
+    return re.compile(
+        rf"(?P<comment>//[^\n]*|{block_comment})|(?P<literal>{text_block}|{_JVM_STRING}|{_JVM_CHAR}|`[^`\n]*`)",
+        re.DOTALL,
+    )
+
+
+JVM_LEXERS = {
+    ".java": _jvm_lexer(r"/\*.*?(?:\*/|\Z)", r'"""(?:\\.|[^\\])*?"""'),
+    # Kotlin block comments nest, and raw strings take no escapes.
+    ".kt": _jvm_lexer(r"/\*(?:/\*.*?\*/|.)*?(?:\*/|\Z)", r'""".*?"""(?!")'),
+}
+JVM_TOKEN_RE = re.compile(r"[A-Za-z_$][\w$]*|::|->|\S")
+JVM_TYPE_WORDS = {".java": {"class", "interface", "enum", "record"}, ".kt": {"class", "interface", "object"}}
+JVM_MODIFIERS = {
+    "public", "protected", "private", "static", "final", "abstract", "synchronized",
+    "native", "default", "strictfp", "sealed", "new", "return", "throw",
+}
+# Annotations that describe a declaration without handing it to a framework.
+JVM_NON_REGISTERING = {
+    "Deprecated", "SuppressWarnings", "Suppress", "Nullable", "NotNull", "NonNull", "Nonnull",
+    "Override", "FunctionalInterface", "SafeVarargs", "CheckReturnValue", "VisibleForTesting",
+    "JvmStatic", "JvmOverloads", "JvmField", "Throws",
+}
+
+
+def _blank(match: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+class _Scope:
+    __slots__ = ("kind", "name", "hit", "constants")
+
+    def __init__(self, kind: str, name: str = "", hit: DefHit | None = None, constants: bool = False):
+        self.kind = kind  # "file", "type", or "block" (a body whose declarations are locals)
+        self.name = name
+        self.hit = hit
+        self.constants = constants  # still inside an enum's constant list
+
+
+class _JvmWalk:
+    """One pass over the blanked tokens. `run` returns False when braces or
+    parentheses do not balance: nothing it collected can then be trusted."""
+
+    def __init__(self, ext: str, rel: str, code: str):
+        self.ext = ext
+        self.rel = rel
+        matches = list(JVM_TOKEN_RE.finditer(code))
+        self.tokens = [m.group(0) for m in matches]
+        self.offsets = [m.start() for m in matches]
+        self.newlines = [m.start() for m in re.finditer("\n", code)]
+        self.stack = [_Scope("file")]
+        self.paren = self.braces = 0
+        self.pending: _Scope | None = None  # a type header waiting for its `{`
+        self.defs: list[tuple[DefHit, int]] = []  # (hit, line of its first annotation or token)
+        self._reset()
+
+    def _reset(self) -> None:
+        self.annotations: list[str] = []
+        self.modifiers: set[str] = set()
+        self.start: int | None = None
+        self.assigned = False
+
+    def _line(self, i: int) -> int:
+        return bisect.bisect_left(self.newlines, self.offsets[i]) + 1
+
+    def _at(self, i: int) -> str:
+        return self.tokens[i] if 0 <= i < len(self.tokens) else ""
+
+    def run(self) -> bool:
+        i = 0
+        while i < len(self.tokens):
+            i = self._step(i)
+            if self.paren < 0 or self.braces < 0:
+                return False
+        return self.paren == 0 and self.braces == 0
+
+    def _step(self, i: int) -> int:
+        """Consume the token(s) at i and return the next index."""
+        tok = self.tokens[i]
+        if tok in ("(", "["):
+            self.paren += 1
+        elif tok in (")", "]"):
+            self.paren -= 1
+        elif tok in ("{", "}"):
+            self._brace(tok)
+        elif self.stack[-1].kind == "block":
+            pass
+        elif tok == "@" and self._at(i + 1) != "interface":
+            return self._annotation(i)
+        elif not self.paren:
+            return self._declaration(i)
+        return i + 1
+
+    def _brace(self, tok: str) -> None:
+        self.braces += 1 if tok == "{" else -1
+        if self.paren:  # annotation array or lambda argument: opens no scope
+            return
+        if tok == "{":
+            self.stack.append(self.pending or _Scope("block"))
+            self.pending = None
+        elif len(self.stack) > 1:
+            self.stack.pop()
+        self._reset()
+
+    def _annotation(self, i: int) -> int:
+        j = i + 1
+        if self.start is None:
+            self.start = i
+        if self._at(j + 1) == ":":  # Kotlin use-site target (`@get:Name`, `@file:Name`)
+            if self._at(j) == "file":
+                return j + 2
+            j += 2
+        if self._at(j) == "[":
+            return j
+        while self._at(j + 1) == ".":
+            j += 2
+        self.annotations.append(self._at(j))
+        return j + 1
+
+    def _declaration(self, i: int) -> int:
+        tok, scope = self.tokens[i], self.stack[-1]
+        if self.start is None:
+            self.start = i
+        if tok == ";":
+            scope.constants = False
+            self.pending = None
+            self._reset()
+        elif tok == "=":
+            self.assigned = True
+        elif tok in JVM_TYPE_WORDS[self.ext] and self._at(i - 1) not in (".", "::"):
+            return self._type(i)
+        elif self.ext == ".kt":
+            return self._kotlin(i)
+        elif self._is_java_method(i):
+            self._emit(tok, "method", i)
+            self._reset()
+        elif tok.isidentifier():
+            self.modifiers.add(tok)
+        return i + 1
+
+    def _is_java_method(self, i: int) -> bool:
+        tok, previous, scope = self.tokens[i], self._at(i - 1), self.stack[-1]
+        if scope.kind != "type" or scope.constants or self.assigned or self._at(i + 1) != "(":
+            return False
+        if tok == scope.name or not tok.replace("$", "_").isidentifier():
+            return False
+        # A return type precedes a method name; a constructor or a call has none.
+        return previous in (">", "]", "?") or (
+            previous.replace("$", "_").isidentifier() and previous not in JVM_MODIFIERS
+        )
+
+    def _type(self, i: int) -> int:
+        word, name = self.tokens[i], self._at(i + 1)
+        if self.ext == ".java" and word == "record" and self._at(i + 2) not in ("(", "<"):
+            return i + 1  # `record` is only contextually a keyword
+        if word == "object" and self._at(i - 1) == "companion" and not name.isidentifier():
+            self.pending = _Scope("type")
+            self._reset()
+            return i + 1
+        if not name.replace("$", "_").isidentifier():
+            return i + 1  # anonymous `object : Type`
+        hit = self._emit(name, "class", i + 1)
+        is_enum = word == "enum" or "enum" in self.modifiers
+        self.pending = _Scope("type", name, hit, constants=is_enum and self.ext == ".java")
+        self._reset()
+        return i + 2
+
+    def _kotlin(self, i: int) -> int:
+        tok = self.tokens[i]
+        if tok == "fun" and self._at(i + 1) != "interface":
+            return self._kotlin_function(i)
+        if tok in ("val", "var", "typealias", "init", "import", "package"):
+            self.pending = None
+            self._reset()
+        elif tok == "constructor" and self.pending and self.pending.hit:
+            self.pending.hit.registered |= self._registers()  # `@Inject constructor`
+        else:
+            self.modifiers.add(tok)
+        return i + 1
+
+    def _kotlin_function(self, i: int) -> int:
+        """`fun <T> Receiver<T>.name(`: the name is the last identifier at angle
+        depth 0 before the parameter list."""
+        j, depth, name_at = i + 1, 0, None
+        while j < len(self.tokens) and not (depth <= 0 and self.tokens[j] in ("(", "{", "}", "=")):
+            if self.tokens[j] == "<":
+                depth += 1
+            elif self.tokens[j] == ">":
+                depth -= 1
+            elif depth == 0 and self.tokens[j].isidentifier():
+                name_at = j
+            j += 1
+        self.pending = None
+        if name_at is not None and self._at(j) == "(":
+            kind = "method" if self.stack[-1].kind == "type" else "function"
+            self._emit(self.tokens[name_at], kind, name_at)
+        self._reset()
+        return j
+
+    def _registers(self) -> bool:
+        return any(a not in JVM_NON_REGISTERING for a in self.annotations)
+
+    def _emit(self, name: str, kind: str, i: int) -> DefHit:
+        hit = DefHit(name, kind, self.rel, self._line(i), registered=self._registers())
+        self.defs.append((hit, self._line(self.start if self.start is not None else i)))
+        return hit
+
+
+def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] | None:
+    """Definitions of one Java or Kotlin file; None when it does not balance."""
+    code = JVM_LEXERS[ext].sub(_blank, text)
+    walk = _JvmWalk(ext, rel, code)
+    if not walk.run():
+        return None
+    for hit, top in walk.defs:
+        hit.note = _comment_text_above(lines, top, ("//", "/*", "*"))
+        marker = MARKER_RE.search(hit.note) or MARKER_RE.search(lines[hit.line - 1])
+        if marker:
+            hit.marker_reason = marker.group(1).strip()
+    return [hit for hit, _ in walk.defs]
+
+
 def parse_file(root: Path, path: Path) -> FileRecord | None:
     ext = _source_ext(path)
     if not ext:
@@ -309,6 +551,7 @@ def parse_text(rel: str, ext: str, text: str) -> FileRecord:
     if lines[-1] == "":
         lines.pop()
     record = FileRecord(rel)
+    jvm = ext in JVM_EXTS
 
     line_idents_by_line: list[set[str]] = []
     use_lines: dict[str, int] = {}  # identifier → count of non-declaration lines naming it
@@ -319,8 +562,18 @@ def parse_text(rel: str, ext: str, text: str) -> FileRecord:
         if not _is_declaration_only(line):
             for ident in line_idents:
                 use_lines[ident] = use_lines.get(ident, 0) + 1
-        if DYNAMIC_CALL_RE.search(line):
+        # `require(` and `send(` are everyday Kotlin, not dynamic dispatch.
+        if not jvm and DYNAMIC_CALL_RE.search(line):
             record.dynamic.update(QUOTED_IDENT_RE.findall(line))
+
+    if jvm:
+        defs = _jvm_defs(ext, rel, text, lines)
+        record.unparsed = defs is None
+        record.defs = defs or []
+        for hit in record.defs:
+            on_def_line = hit.name in line_idents_by_line[hit.line - 1]
+            hit.self_used = use_lines.get(hit.name, 0) - on_def_line > 0
+        return record
 
     rules = DEF_RULES.get(ext, [])
     if ext in {".py", ".pyi", ".rb", ".sh", ".bash"}:
@@ -384,24 +637,56 @@ def _readable_inside(path: Path, real_root: Path) -> bool:
         return False
 
 
+def _is_excluded(rel: str) -> bool:
+    """Whether a root-relative path lies under a directory that is never scanned."""
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        if part not in EXCLUDED_DIRS:
+            continue
+        if part in PACKAGE_SAFE_DIRS and JVM_SOURCE_ROOT_RE.search("/".join(parts[:i]) + "/"):
+            continue
+        return True
+    return False
+
+
+def _is_test_path(rel: str) -> bool:
+    """For JVM layouts the source set decides (`integrationTest`, `testFixtures`,
+    `androidTest`); elsewhere JVM files go by directory or `*Test`/`*IT`, so a
+    production package named `spec` is not a test."""
+    source_set = JVM_SOURCE_SET_RE.search(rel)
+    if source_set:
+        name = source_set.group(1)
+        return name == "it" or name.startswith("test") or name.lower().endswith("test")
+    if rel.endswith((".java", ".kt", ".kts", ".groovy", ".scala")):
+        return JVM_TEST_FALLBACK_RE.search(rel) is not None
+    return TEST_PATH_RE.search(rel) is not None
+
+
 def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
+    """Sources and manifests under `root`. JVM sources are capped separately, so
+    adding them never displaces another language's files."""
     files: list[Path] = []
+    counts = {"base": 0, "jvm": 0}
     capped = False
     real_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+        below = Path(dirpath).relative_to(root).as_posix()
+        below = "" if below == "." else below + "/"
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded(below + d))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             suffix = path.suffix.lower()
+            bucket = "jvm" if suffix in JVM_EXTS else "base"
+            if counts[bucket] >= max_files:
+                continue
             # Vet before _source_ext, which opens extensionless files for their shebang.
             if (name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix) and not _readable_inside(path, real_root):
                 continue
             if name in MANIFEST_NAMES or _source_ext(path):
                 files.append(path)
-                if len(files) >= max_files:
-                    capped = True
-                    break
-        if capped:
+                counts[bucket] += 1
+                capped = capped or counts[bucket] >= max_files
+        if all(count >= max_files for count in counts.values()):
             break
     if capped:
         warnings.append(_warning("file-cap", f"file cap {max_files} reached; scan truncated"))
@@ -562,6 +847,17 @@ def _safe_keep_decision(
     return "candidate", ""
 
 
+def _is_jvm(rel: str) -> bool:
+    return rel.endswith(tuple(JVM_EXTS))
+
+
+def _visible_refs(refs: set[str], rel: str) -> set[str]:
+    """Referencing files that count for a definition in `rel`: only JVM
+    definitions see JVM files, so other languages' results cannot change."""
+    others = refs - {rel}
+    return others if _is_jvm(rel) else {r for r in others if not _is_jvm(r)}
+
+
 def _reference_index(records: list[FileRecord]) -> tuple[dict, dict, dict]:
     """(identifier → files, dynamically-named identifier → files, relpath → record)."""
     index: dict[str, set[str]] = {}
@@ -580,7 +876,7 @@ def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
     index, dynamic_index, by_rel = _reference_index(records)
     rows: list[dict] = []
     for record in records:
-        if TEST_PATH_RE.search(record.relpath):
+        if _is_test_path(record.relpath):
             # Test files are harness code the runner invokes by name; skip their defs.
             continue
         for hit in record.defs:
@@ -588,12 +884,12 @@ def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
             if entry_decision is not None:
                 rows.append(_row(hit, *entry_decision, False, []))
                 continue
-            cross = index.get(hit.name, set()) - {record.relpath}
+            cross = _visible_refs(index.get(hit.name, set()), record.relpath)
             normal_refs = {rel for rel in cross if hit.name not in by_rel[rel].dynamic}
             dyn_refs = cross & dynamic_index.get(hit.name, set())
             references: list[dict] = []
             test_only = False
-            if hit.self_used or any(not TEST_PATH_RE.search(rel) for rel in normal_refs):
+            if hit.self_used or any(not _is_test_path(rel) for rel in normal_refs):
                 continue  # used by production code somewhere (or self) — not a finding
             if normal_refs:
                 test_only = True  # only test-path files reference it repo-wide
@@ -780,7 +1076,7 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
         by_path_symbol.setdefault((row["path"], row["symbol"]), row)
     record_defs: dict[tuple[str, str], tuple[DefHit, FileRecord]] = {}
     for record in records:
-        if TEST_PATH_RE.search(record.relpath):
+        if _is_test_path(record.relpath):
             continue
         for hit in record.defs:
             record_defs.setdefault((record.relpath, hit.name), (hit, record))
@@ -791,7 +1087,7 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
 
     for native in native_rows:
         path, symbol = native["path"].removeprefix("./"), native["symbol"]
-        if TEST_PATH_RE.search(path) or EXCLUDED_DIRS.intersection(Path(path).parts):
+        if _is_test_path(path) or _is_excluded(path):
             continue
         key = (path, native["line"], symbol)
         existing = by_key.get(key) or by_path_symbol.get((path, symbol))
@@ -807,9 +1103,9 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
             continue
         test_only, references = False, []
         if native["detected_by"] in NAME_BASED_TOOLS and native["kind"] != "import":
-            cross = index.get(symbol, set()) - {path}
+            cross = _visible_refs(index.get(symbol, set()), path)
             normal_refs = {rel for rel in cross if symbol not in by_rel[rel].dynamic}
-            if any(not TEST_PATH_RE.search(rel) for rel in normal_refs):
+            if any(not _is_test_path(rel) for rel in normal_refs):
                 continue  # a production reference the tool can't see (e.g. a package re-export)
             if normal_refs:
                 test_only = True
@@ -888,7 +1184,7 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
             return rows, False
         resolved += 1
         caller_files = {c.get("file", "") for c in callers if isinstance(c, dict)}
-        non_test = [f for f in caller_files if f and not TEST_PATH_RE.search(f)]
+        non_test = [f for f in caller_files if f and not _is_test_path(f)]
         if non_test:
             rows.remove(row)  # LSP found production callers the text index missed
         elif caller_files:
@@ -943,7 +1239,7 @@ def _tracks_removed_idents(path: str, root: Path | None) -> bool:
     dir (its references never count either), and extensionless only when the file
     on disk is a shebang script."""
     parts = Path(path).parts
-    if Path(path).is_absolute() or ".." in parts or EXCLUDED_DIRS.intersection(parts) or TEST_PATH_RE.search(path):
+    if Path(path).is_absolute() or ".." in parts or _is_excluded(path) or _is_test_path(path):
         return False
     suffix = Path(path).suffix.lower()
     if suffix:
@@ -1058,7 +1354,7 @@ def _parse_changed(root: Path, scope: Scope, warnings: list) -> dict[str, FileRe
     unresolved: list[str] = []
     for rel in scope.paths:
         parts = Path(rel).parts
-        if EXCLUDED_DIRS.intersection(parts):
+        if _is_excluded(rel):
             continue
         path = root / rel
         inside = not Path(rel).is_absolute() and ".." not in parts and path.resolve().is_relative_to(root)
@@ -1086,7 +1382,7 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     changed = _parse_changed(root, scope, warnings)
     watched = set(scope.removed_idents)
     for record in changed.values():
-        if not TEST_PATH_RE.search(record.relpath):
+        if not _is_test_path(record.relpath):
             added = scope.added_lines.get(record.relpath, ())
             watched.update(d.name for d in record.defs if d.line in added)
     if not watched:
