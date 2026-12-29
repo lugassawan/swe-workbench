@@ -16,7 +16,6 @@ what this repo's frontmatter currently uses. A new key/tool/skill only trips a t
 docs/ci-validation.md §1, rather than a closed-form schema.
 """
 
-import difflib
 import json
 import os
 import re
@@ -1533,10 +1532,11 @@ mod.registerPhase(stubPi, process.argv[3]);
 // adapter must fall through to the newest Pro. The older flash pins the newest-in-family pick.
 const offered = ["gemini-2.5-flash", "gemini-3.1-pro-preview", "gemini-3.7-flash", "gemini-2.5-pro-preview"];
 const registry = { getAvailable: () => offered.map((id) => ({ provider: "google", id })) };
+const notices = [];
 const ctx = {
   hasUI: true,
   mode: "non-tui",
-  ui: { notify() {}, confirm: async () => true },
+  ui: { notify: (text) => notices.push(text), confirm: async () => true },
   model: { provider: "google", id: "gemini-3.7-flash" },
   modelRegistry: registry,
   scopedModels: [],
@@ -1565,7 +1565,13 @@ ctx.scopedModels = [{ model: { provider: "google", id: "gemini-2.5-pro-preview" 
 start("x\\n<!-- swb-phase: plan -->\\ny");
 await new Promise((done) => setImmediate(done));
 const scopedFlip = flips.pop();
+ctx.scopedModels = [{ model: { provider: "google", id: "gemini-3.5-flash-lite" } }];
+notices.length = 0;
+start("x\\n<!-- swb-phase: plan -->\\ny");
+await new Promise((done) => setImmediate(done));
+const scopeMissWarning = notices.join("\\n");
 console.log(JSON.stringify({
+  scopeMissWarning,
   scopedFlip,
   armFlipsToPlanFallback, armed, restorePreservesArming, setDisarms,
   approvalFlipsToExecuteFallback, executeReleasesGate, flips,
@@ -1575,7 +1581,7 @@ console.log(JSON.stringify({
 
 @requires_node
 def test_phase_flip_and_model_select_runtime():
-    """Drive the real flip path end-to-end (ctx.model + modelRegistry.find + pi.setModel
+    """Drive the real flip path end-to-end (ctx.model + modelRegistry.getAvailable + pi.setModel
     stubbed so candidates actually resolve) and pin the model_select disarm/preserve
     invariant at runtime: arming flips to the tier row's FALLBACK id (preferred id missed),
     "restore" preserves the armed gate, "set" disarms it, and approval flips to the
@@ -1596,7 +1602,7 @@ def test_phase_flip_and_model_select_runtime():
     dumped = json.loads(result.stdout)
     assert dumped["armFlipsToPlanFallback"] == "google/gemini-3.1-pro-preview", (
         "arming must walk the opus row's candidate order to the fallback id, not stop "
-        "at the preferred id find() missed"
+        "at the preferred id the pool lacks"
     )
     assert dumped["armed"] is True
     assert dumped["restorePreservesArming"] is True, (
@@ -1606,9 +1612,12 @@ def test_phase_flip_and_model_select_runtime():
         'model_select source "set" (user override) must disarm the gate'
     )
     assert dumped["approvalFlipsToExecuteFallback"] == "google/gemini-3.7-flash", (
-        "approval must walk the sonnet row's candidate order to its fallback id"
+        "approval must pick the newest sonnet-row model on offer"
     )
     assert dumped["executeReleasesGate"] is True
+    assert "--models scope" in dumped["scopeMissWarning"], (
+        "a flip blocked by scoping must say that only scoped models were considered"
+    )
     assert dumped["scopedFlip"] == "google/gemini-2.5-pro-preview", (
         "the flip must pick from scoped models, like the task tool does"
     )
@@ -2214,7 +2223,7 @@ def test_zai_thinking_tables_use_real_rungs_and_keep_opus_strictly_deeper(model_
         "low": "high", "medium": "max", "high": "max", "xhigh": "max", "max": "max",
     }
     assert sonnet == {
-        "low": "low", "medium": "low", "high": "high", "xhigh": "high", "max": "high",
+        "low": "low", "medium": "high", "high": "high", "xhigh": "high", "max": "high",
     }
     assert haiku == {
         "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max",
@@ -2294,7 +2303,7 @@ if _PI_AI_DATA_DIR is None and os.environ.get("CI"):
     pytest.fail(
         "the pinned Pi catalog (node_modules/@earendil-works/pi-coding-agent's nested "
         "@earendil-works/pi-ai, or a hoisted install) was not found in CI — the pytest job must "
-        "run `npm ci` before this test can verify MODEL_POLICY's exact ids against the real "
+        "run `npm ci` before this test can verify MODEL_POLICY's selectors against the real "
         "catalog; check the pytest job's npm ci step",
         pytrace=False,
     )

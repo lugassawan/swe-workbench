@@ -26,7 +26,7 @@ console.log(JSON.stringify(JSON.parse(casesJson).map(([selectors, ids]) => pickM
 
 _CASES = {
     "newest_wins": (["claude-opus-{v}"], ["claude-opus-4-8", "claude-opus-5-5", "claude-opus-5"], "claude-opus-5-5"),
-    "bare_major_is_older_than_its_minor": (["claude-sonnet-{v}"], ["claude-sonnet-5-5", "claude-sonnet-5"], "claude-sonnet-5-5"),
+    "bare_major_is_older_than_its_minor": (["claude-sonnet-{v}"], ["claude-sonnet-5", "claude-sonnet-5-5"], "claude-sonnet-5-5"),
     "minor_compares_numerically": (["glm-{v}"], ["glm-5.9", "glm-5.10", "glm-5.3"], "glm-5.10"),
     "major_compares_numerically": (["glm-{v}"], ["glm-9", "glm-10"], "glm-10"),
     "dated_id_is_not_a_version": (
@@ -38,7 +38,7 @@ _CASES = {
         "gemini-3.8-flash",
     ),
     "prefixed_lookalike_is_excluded": (["glm-{v}"], ["glm-5.3", "x-glm-9", "glm-9-flash"], "glm-5.3"),
-    "literal_dot_is_not_a_wildcard": (["gpt-{v}-astra"], ["gptx6-astra", "gpt-6-astra"], "gpt-6-astra"),
+    "literal_dot_is_not_a_wildcard": (["grok-4.5-{v}"], ["grok-4x5-9", "grok-4.5-1"], "grok-4.5-1"),
     "first_matching_selector_wins": (
         ["gemini-4-argon", "gemini-{v}-pro-preview"], ["gemini-9-pro-preview", "gemini-4-argon"], "gemini-4-argon",
     ),

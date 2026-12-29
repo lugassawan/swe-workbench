@@ -212,7 +212,7 @@ deliberate choice; a candidate for a future ratchet issue.
 
 Per-agent re-audit of all 24 agents against the current model generation. The earlier `model:`
 and `effort:` values were chosen on older models, and vendor guidance for the current Sonnet is
-to start low on the effort scale and raise it only when that is not enough
+to start at `medium` and raise it only when that is not enough
 ([effort guidance](https://platform.claude.com/docs/en/build-with-claude/effort)). Every agent
 now runs at `high`; one agent moves tier. These choices are reasoned, not benchmarked.
 
@@ -250,7 +250,9 @@ already cheap.
 
 Final mix: 5 `opus`, 14 `sonnet`, 5 `haiku`.
 
-**Cost of the bump.** `swe-workbench:peer-reviewer` costs more per token on `opus` than on `sonnet` on every
-provider. Under the Pi `economy` dispatch profile its effort still drops one step, like any other
-agent's.
+**Cost of the bump.** `swe-workbench:peer-reviewer` costs more per token on `opus` than on
+`sonnet`, except on Z.AI, where both tiers share a model and only thinking deepens. Unlike the four
+protected opus agents, its effort still drops one step under the Pi `economy` dispatch profile.
 
+**Z.AI under `economy`.** With `sonnet` agents now declaring `high`, `economy` lowers them to
+`medium`, so Z.AI's `sonnet` table maps `medium` to real `high` to keep them off `low`.

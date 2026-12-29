@@ -74,7 +74,6 @@ or security/correctness judgment?
 - A phase is explicitly not reversible, and the agent authors its own advance-gate metrics — a blind spot in its call-site mapping propagates into the very check meant to catch it (migrator)
 - A wrong judgment is a security clearance that ships a real, unnoticed vulnerability (security-auditor)
 - The agent is the explicit escalation target for an unresolved architectural fork another worker couldn't judge itself, and the escalation exists precisely because no other worker or reviewer in the pipeline can independently validate the trade-off analysis — criterion 3 (absence-detection), not 1+2 (senior-engineer)
-
 - The agent is the last automated gate before a change lands, so a miss has nothing downstream to catch it (peer-reviewer)
 
 Apart from peer-reviewer, none of these run on every PR — each is invoked occasionally by design, which is what keeps the frequency×delta veto from blocking the promotion. Peer-reviewer does run on every delivered PR (at most three reviews each) and clears the veto on the strength of being that last gate.
@@ -121,7 +120,8 @@ two ever need to diverge. Feeding each tier's default effort (the table above) t
 | haiku | `claude-haiku-{v}:high` | `gpt-{v}-luna:high` | `glm-{v}-flash:high` | `gemini-{v}-flash-lite:high` |
 
 There is no price ceiling: a pricier successor in a family is used as soon as Pi lists it. To hold
-a version, scope the session with `--models`.
+a version, scope the session with `--models`; the scope applies to every tier and to the plan/execute
+flip, so list a model for each.
 
 **Portable vs. effective effort.** The `effort:` value in an agent's frontmatter is *portable* —
 the same value Claude Code reads directly as reasoning effort. On Pi, `MODEL_POLICY` translates it
@@ -137,7 +137,8 @@ note below.
 three real thinking rungs — `low`/`high`/`max`, no `medium`/`xhigh` — verified directly against
 the bundled SDK's own `getSupportedThinkingLevels`/`clampThinkingLevel` in
 `tests/test_pi_contract.py`, not reimplemented. `opus`'s table is biased toward the deeper real
-rungs (nominal default `high` → real `max`); `sonnet`'s stays at the shallower ones, including a
+rungs (nominal default `high` → real `max`); `sonnet`'s stays at the shallower ones (`medium` →
+`high`, so the Economy profile's one-step drop does not reach `low`), including a
 deliberate `max → high` cap (never `max`) rather than a plain per-effort clamp — the Full dispatch
 profile (`pi/extensions/dispatch-profile.ts`) forces every declared effort to portable `max`, and
 since opus and sonnet share the same underlying model, letting sonnet's `max` reach real `max` too

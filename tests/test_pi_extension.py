@@ -3267,7 +3267,7 @@ def test_subagent_provider_unsupported_falls_back_to_parent_model(subagent_root,
 @requires_node
 def test_subagent_model_unavailable_falls_back_to_parent_model(subagent_root, tmp_path_factory):
     """tiered-agent's tier/effort resolve via policy to claude-haiku-5-5, but the candidate pool
-    doesn't carry that exact id — resolution must fall back to the parent's own model unchanged
+    carries no model of that family — resolution must fall back to the parent's own model unchanged
     with fallbackReason "model-unavailable", never a substring or nearby-id match."""
     result = _subagent_result(subagent_root, tmp_path_factory)
     run = result["modelUnavailableFallback"]

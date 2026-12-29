@@ -96,10 +96,11 @@ const ZAI_OPUS_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
  *  capped at real `high` here rather than let through as `max`: the Full dispatch profile forces
  *  every declared effort to portable `max` (pi/extensions/dispatch-profile.ts), and zai opus and
  *  zai sonnet share the same underlying model, so letting sonnet's `max` reach real `max` too
- *  would collapse the one axis that keeps the two tiers distinguishable under Full. */
+ *  would collapse the one axis that keeps the two tiers distinguishable under Full. `medium` is
+ *  `high` so the Economy profile's one-step drop from the default does not fall to `low`. */
 const ZAI_SONNET_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
   low: "low",
-  medium: "low",
+  medium: "high",
   high: "high",
   xhigh: "high",
   max: "high",

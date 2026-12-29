@@ -99,10 +99,11 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   What it gives up: the set of models `task` can dispatch to is **no longer a fixed, reviewable
   list**. A new release takes effect without review, at whatever price it carries — there is no
   price ceiling — and a listed model may not yet be usable on a given plan. Each dispatch shows
-  the chosen id, and `--models`/`enabledModels` scoping holds a version back. A family that is
+  the chosen id, and `--models`/`enabledModels` scoping holds a version back (it applies to every
+  tier and to the plan/execute flip, so list a model for each). A family that is
   renamed (Google's `gemini-4-argon` is one) is not followed: it needs a new selector here, and an
-  exact selector listed first outranks any later release until then — check both at each cost
-  audit.
+  exact selector listed first outranks any later release until then. The Google Pro fallback
+  matches `-pro-preview` ids only. Check these at each cost audit.
 - Reasoning depth is resolved the same way, not left to the parent session's own `--thinking`
   setting: each (provider, tier) cell also carries an exhaustive portable-effort ->
   effective-thinking-level map. For `anthropic` and `openai-codex` this is the identity (portable

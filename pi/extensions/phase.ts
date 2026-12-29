@@ -51,11 +51,11 @@ export function registerPhase(pi: ExtensionAPI, _root: string): void {
       warn(`on ${provider}, which has no ${toPhase}-phase model policy`);
       return undefined;
     }
-    const { models } = candidatePool(ctx, provider);
+    const { models, poolSource } = candidatePool(ctx, provider);
     const id = pickModel(selectors, models.map((m) => m.id));
     const model = models.find((m) => m.id === id);
     if (model === undefined) {
-      warn(`on ${provider}, but none of its ${toPhase}-phase models (${selectors.join(", ")}) are available`);
+      warn(`on ${provider}, but none of its ${toPhase}-phase models (${selectors.join(", ")}) are ${poolSource === "scoped" ? "in the --models scope" : "available"}`);
       return undefined;
     }
     ourFlip = true;
