@@ -63,7 +63,7 @@ touches this guard. Non-recursive `pi` subcommands (`pi --version`, `pi list`, `
 stay allowed.
 
 **Model-dispatch policy: an agent's `model: haiku|sonnet|opus` tier plus its `effort:
-low|medium|high|xhigh|max` frontmatter resolve to an exact model id and effective thinking level,
+low|medium|high|xhigh|max` frontmatter resolve to a model id and effective thinking level,
 from a table hardcoded in `pi/extensions/model-policy.ts`.** An earlier iteration of this decision
 cut model-tier mapping entirely, on the grounds that a project-committed `.pi/settings.json`
 reading a `modelTiers` block would be a real exfiltration primitive — redirecting subagent traffic
@@ -82,32 +82,36 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   baseUrl, or apiKey; a stale or missing table entry, or a tier/effort the table has no row for,
   degrades to the parent's own current model and thinking level unchanged, never to something
   else.
-- Matching is **exact id equality** against the candidate pool, not a substring or shortest-match
-  heuristic. An earlier version of this design matched by substring against `Model.id` (e.g.
-  `"opus"` matches `claude-opus-5-5`) to survive routine model-id version bumps without an edit here
-  — but substring matching alone is ambiguous: the bundled Anthropic catalog carries dated/versioned
-  siblings of a bare flagship id (`claude-opus-4-5`, `claude-opus-4-5-20251101`, `claude-opus-4-6`...
-  alongside `claude-opus-5` and `claude-opus-5-5`, all containing `"opus"`), in catalog order rather than recency order,
-  so a plain first-match would silently resolve to a stale snapshot. A shortest-match tiebreak
-  patched that specific ambiguity, but it was still a heuristic riding on the assumption that the
-  intended id is always the shortest match — a catalog reshuffle, a new sibling id, or a provider
-  shipping a shorter-named model could silently re-point a tier at the wrong model, with no
-  signal. Exact id equality removes the heuristic entirely: `MODEL_POLICY` names precisely which id
-  each (provider, tier) cell resolves to, and a name no longer present in the candidate pool is a
-  `model-unavailable` fallback — loud (a structured reason, a UI warning when available, and a
-  `[swe-workbench] …` line in the tool result content even headless) rather than a silent
-  wrong-model resolution. This strengthens the trust boundary above rather than weakening it: the
-  set of models `task` can ever dispatch to is now a fixed, reviewable list of exact ids, not
-  whatever a substring happens to match in the parent's authenticated catalog at run time.
+- Each cell names a model **family**, not a version: a selector such as `claude-opus-{v}`, and
+  `pi/extensions/model-family.ts` takes the newest version of it in the candidate pool. `{v}` is at
+  most two short numeric parts and the selector is anchored at both ends, so dated, `-preview` and
+  `-latest` siblings never match, and versions compare numerically (`5.9` < `5.10`). A selector
+  without `{v}` is an exact id; when a cell lists several selectors, the first with any match wins.
+  Nothing matching is a `model-unavailable` fallback — loud (a structured reason, a UI warning
+  when available, and a `[swe-workbench] …` line in the tool result content even headless).
+
+  This reverses an earlier ruling that pinned exact ids, adopted after substring matching
+  (`"opus"` also matches every older and dated sibling, in catalog order) and a shortest-match
+  tiebreak both proved able to pick the wrong model silently. An anchored family template has
+  neither ambiguity, and the pins meant every new model generation needed an edit here. The
+  reversal is safe because the trust boundary above does not depend on exact ids: selection stays
+  on the same provider, only reaches models the user can already use, and adds no config surface.
+  What it gives up: the set of models `task` can dispatch to is **no longer a fixed, reviewable
+  list**. A new release takes effect without review, at whatever price it carries — there is no
+  price ceiling — and a listed model may not yet be usable on a given plan. Each dispatch shows
+  the chosen id, and `--models`/`enabledModels` scoping holds a version back. A family that is
+  renamed (Google's `gemini-4-argon` is one) is not followed: it needs a new selector here, and an
+  exact selector listed first outranks any later release until then — check both at each cost
+  audit.
 - Reasoning depth is resolved the same way, not left to the parent session's own `--thinking`
   setting: each (provider, tier) cell also carries an exhaustive portable-effort ->
   effective-thinking-level map. For `anthropic` and `openai-codex` this is the identity (portable
-  effort passes straight through); for `zai`, `glm-5.3` serves both the `opus` and `sonnet` tier,
-  so the map is biased toward the deeper of its three real rungs (`low`/`high`/`max`) for `opus`
+  effort passes straight through); for `zai`, one `glm-{v}` model serves both the `opus` and `sonnet`
+  tier, so the map is biased toward the deeper of its three real rungs (`low`/`high`/`max`) for `opus`
   and toward the shallower ones for `sonnet` — including a deliberate `sonnet.max -> high` cap
   rather than a plain clamp, so `opus` stays strictly deeper than `sonnet` even under the Full
   dispatch profile's forced portable `max` (`pi/extensions/dispatch-profile.ts`). Z.AI's `haiku`
-  tier is a distinct model (`glm-5.3-flash`) free of that depth-separation constraint, so it
+  tier is a distinct family (`glm-{v}-flash`) free of that depth-separation constraint, so it
   emits the nearest real rung like every other provider below. See `docs/cost-tiers.md`'s "On the
   Pi Coding Agent" section for the full matrix and the Z.AI real-rung bias note (verified, not
   reimplemented, against the bundled SDK's own `getSupportedThinkingLevels`/`clampThinkingLevel`
@@ -115,11 +119,9 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   `thinkingLevelMap` again), and the four fallback reasons.
 - The `google` row: provider `google` (`GEMINI_API_KEY`; pi removed built-in Gemini CLI /
   Antigravity logins upstream in 0.71.0 — no `google-antigravity` on supported pins;
-  `google-vertex` out of scope until a real Vertex-parent dispatch). Ids: newest numeric id in
-  the repo pin (kept aligned with the runtime host), never `-latest`. The package's current peer
-  floor is `>=1.11.0 <2` (`package.json`'s `peerDependencies`) — the pin this file group's catalog
-  ratchet goldens (below) were captured against; an earlier `>=0.86.1` floor was separately
-  load-bearing for enabling `gemini-3.8-flash` while that id was still unreleased upstream.
+  `google-vertex` out of scope until a real Vertex-parent dispatch). Ids: picked at runtime by
+  family, never the `-latest` aliases. The package's current peer floor is `>=1.11.0 <2`
+  (`package.json`'s `peerDependencies`).
   Distinct model per tier → tables emit the nearest *real* rung, ≡ the SDK clamp's resolution;
   tests pin that equivalence per cell.
 - The `antigravity` row is a distinct `SupportedProvider` entry from `google` — it represents a Pi
@@ -128,34 +130,14 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   no provider-data catalog of its own in the pinned `@earendil-works/pi-ai` package: it is backed
   by the same `google.json` catalog `google` reads, and shares `google`'s row — one `GEMINI_TIERS`
   definition in `pi/extensions/model-policy.ts`, overridable per tier if the two ever need to
-  diverge. The catalog-ratchet goldens (below) record this provenance explicitly as
-  `catalogSource: "google"` on the `antigravity` fixture, rather than silently treating it as an
-  independent source that happens to agree today.
+  diverge.
 
 `tests/test_pi_contract.py::test_model_tiers_are_inventoried`, its `EFFORTS` counterpart, and an
 exhaustiveness check over `MODEL_POLICY`'s 5 providers x 3 tiers x 5 efforts ratchet the tier and
 effort vocabulary against the live `agents/*.md` inventory, the same pattern `docs/ci-validation.md` §1 already uses for
-tool tokens and skill ids — plus a pinned-catalog test asserting every cell's exact model id
-actually exists in the bundled Pi SDK's provider data.
-
-**Catalog ratchet: an exact-id pin that goes stale is a silent problem; a catalog change that
-goes unacknowledged shouldn't be.** The pinned-catalog test above only ever asserted that
-`MODEL_POLICY`'s *current* ids still exist — structurally blind to a newer sibling appearing
-alongside them, so a dependency bump could ship a whole new model generation with zero signal.
-`tests/test_pi_contract.py` additionally normalizes every chat model (not only the ones
-`MODEL_POLICY` currently selects) from each of the four pinned provider-data files into one
-committed golden fixture per logical provider under `tests/fixtures/pi_model_catalog/` (five
-fixtures for five logical providers — `google` and `antigravity` both normalize from
-`google.json`, recorded via each fixture's own `catalogSource` field). Any add, remove, or
-policy-relevant metadata change in the pinned catalog fails that test with a provider-scoped
-added/removed/changed-id diff. The test never writes the fixture itself — acknowledging a real
-upstream catalog change means a human edits the committed fixture as a reviewed source change,
-the same review gate as any other `pi/extensions/` edit, never an automatic rewrite and never a
-runtime "pick the newest" heuristic. `MODEL_POLICY` itself is untouched by a catalog addition
-until a human re-points a tier — the ratchet's whole purpose is to make that re-pointing decision
-visible, not to make it automatically. The existence check this ratchet accompanies also requires
-**every** configured fallback alternative (not just one) to exist in the pinned catalog, so a
-stale secondary id can never hide behind a still-valid primary.
+tool tokens and skill ids — plus pinned-catalog tests asserting that every configured selector
+matches a model in the bundled Pi SDK's provider data, and that each thinking level is real for
+the model it picks. A newer model appearing in that data is expected and fails nothing.
 
 **Preloaded skills state their own resolvable directory.** A skill's body sometimes points at its
 own `examples/` subdirectory ("see `examples/` for a worked implementation..." —
@@ -179,8 +161,8 @@ re-evaluate the dispatch. In headless use, select a profile first with the comma
 | Balanced | Declared effort and complete skill preloads, with a 16k success-output cap. |
 | Full | Complete preloads and `max` effective effort for known declared levels. |
 
-Profiles never select a provider or exact model ID: exact-ID model-policy resolution remains the
-only model authority. Economy never suppresses command-mandated consultations, specialist risk
+Profiles never select a provider or model ID: model-policy resolution remains the only model
+authority. Economy never suppresses command-mandated consultations, specialist risk
 triggers, verification, or independent review. Protected agents (`swe-workbench:architect`, `swe-workbench:migrator`,
 `swe-workbench:security-auditor`, and `swe-workbench:senior-engineer`) keep their declared effort and complete preloads.
 

@@ -1,17 +1,19 @@
 /**
  * Model-dispatch policy: maps a Claude-Code-style tier name (an agent's `model:` frontmatter
  * value — haiku/sonnet/opus) plus a portable reasoning effort (an agent's `effort:` frontmatter
- * value) to an exact Pi model id and an effective thinking level, per provider.
+ * value) to a Pi model id and an effective thinking level, per provider.
  *
  * Layer: domain, same SDK-free posture as agent-spec.ts and tool-vocab.ts — only plain data and
  * pure functions here, no Pi SDK import, not even as a type. subagent.ts supplies real SDK
  * `Model` objects (mapped to the local ModelCandidate shape) and owns everything that actually
  * queries ctx.modelRegistry.
  *
- * Model selection here is EXACT id equality, never a substring or shortest-match heuristic (see
- * docs/task-dispatch.md for why the earlier substring-match design was replaced) —
- * a catalog reshuffle or a new sibling id can never silently re-point a tier at the wrong model.
+ * Each cell names a model family, and model-family.ts takes the newest version on offer in it.
+ * The match is anchored, never a substring or shortest-match heuristic, so a neighbouring tier or
+ * a dated or preview sibling cannot win (see docs/task-dispatch.md).
  */
+
+import { pickModel } from "./model-family.ts";
 
 /** The only `model:` values agents/*.md frontmatter uses today (ratcheted against the live
  *  inventory in tests/test_pi_contract.py's MODEL_TIERS, the same pattern as TOOL_TOKENS). */
@@ -72,9 +74,9 @@ const IDENTITY: Readonly<Record<Effort, ThinkingLevel>> = {
   max: "max",
 };
 
-/** Z.AI's `glm-5.3` serves both the opus and sonnet tier, so thinking level is the only axis
+/** Z.AI's newest `glm` serves both the opus and sonnet tier, so thinking level is the only axis
  *  left to keep opus's dispatch strictly deeper than sonnet's for the same nominal effort. The
- *  pinned catalog's `glm-5.3` (and `glm-5.3-flash`) only declare THREE real thinking rungs —
+ *  pinned catalog's `glm` and `glm-*-flash` models declare only THREE real thinking rungs —
  *  `low`/`high`/`max`, no `medium`/`xhigh` (see tests/test_pi_contract.py's pinned-catalog test)
  *  — so this table, unlike IDENTITY/GOOGLE_NEAREST_REAL_RUNG below, is deliberately biased
  *  rather than a plain per-effort clamp: every emitted value is one of those three real rungs,
@@ -103,8 +105,8 @@ const ZAI_SONNET_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
   max: "high",
 };
 
-/** Z.AI's haiku tier is a distinct model (`glm-5.3-flash`) with the same three real rungs as
- *  glm-5.3 — free of the opus/sonnet depth-separation constraint, so it uses the full real
+/** Z.AI's haiku tier is a distinct family (`glm-*-flash`) with the same three real rungs as
+ *  `glm` — free of the opus/sonnet depth-separation constraint, so it uses the full real
  *  ladder (nearest-real-rung passthrough), reproducing the ticket-pinned default `high -> high`
  *  translation (haiku's default effort is "high") while covering all five portable efforts. */
 const ZAI_HAIKU_THINKING: Readonly<Record<Effort, ThinkingLevel>> = {
@@ -127,7 +129,7 @@ const GOOGLE_NEAREST_REAL_RUNG: Readonly<Record<Effort, ThinkingLevel>> = {
 };
 
 interface TierPolicy {
-  /** Exact catalog id(s) — never a pattern. If multiple, tried in order until one is available in candidates. */
+  /** model-family.ts selector(s): an exact id, or a `{v}` family template. Tried in order. */
   readonly model: string | readonly string[];
   /** Exhaustive portable-effort -> provider-effective-thinking-level map, all 5 efforts. */
   readonly thinking: Readonly<Record<Effort, ThinkingLevel>>;
@@ -136,9 +138,9 @@ interface TierPolicy {
 /** One Gemini row for google and antigravity — both resolve through the pinned google.json
  *  catalog. To diverge one, spread and override a tier: `{ ...GEMINI_TIERS, haiku: … }`. */
 const GEMINI_TIERS: Readonly<Record<ModelTier, TierPolicy>> = {
-  opus: { model: ["gemini-4-argon", "gemini-3.1-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-  sonnet: { model: ["gemini-3.8-flash", "gemini-3.7-flash"], thinking: GOOGLE_NEAREST_REAL_RUNG },
-  haiku: { model: "gemini-3.5-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
+  opus: { model: ["gemini-4-argon", "gemini-{v}-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
+  sonnet: { model: "gemini-{v}-flash", thinking: GOOGLE_NEAREST_REAL_RUNG },
+  haiku: { model: "gemini-{v}-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
 };
 
 /** One cell per (provider, tier). See ZAI_OPUS_THINKING/ZAI_SONNET_THINKING above for why zai's
@@ -146,19 +148,19 @@ const GEMINI_TIERS: Readonly<Record<ModelTier, TierPolicy>> = {
  *  docs/cost-tiers.md's "On the Pi Coding Agent" section for the full matrix. */
 export const MODEL_POLICY: Readonly<Record<SupportedProvider, Readonly<Record<ModelTier, TierPolicy>>>> = {
   anthropic: {
-    opus: { model: "claude-opus-5-5", thinking: IDENTITY },
-    sonnet: { model: "claude-sonnet-5-5", thinking: IDENTITY },
-    haiku: { model: "claude-haiku-5-5", thinking: IDENTITY },
+    opus: { model: "claude-opus-{v}", thinking: IDENTITY },
+    sonnet: { model: "claude-sonnet-{v}", thinking: IDENTITY },
+    haiku: { model: "claude-haiku-{v}", thinking: IDENTITY },
   },
   "openai-codex": {
-    opus: { model: "gpt-6-astra", thinking: IDENTITY },
-    sonnet: { model: "gpt-6.1-terra", thinking: IDENTITY },
-    haiku: { model: "gpt-6-luna", thinking: IDENTITY },
+    opus: { model: "gpt-{v}-astra", thinking: IDENTITY },
+    sonnet: { model: "gpt-{v}-terra", thinking: IDENTITY },
+    haiku: { model: "gpt-{v}-luna", thinking: IDENTITY },
   },
   zai: {
-    opus: { model: "glm-5.3", thinking: ZAI_OPUS_THINKING },
-    sonnet: { model: "glm-5.3", thinking: ZAI_SONNET_THINKING },
-    haiku: { model: "glm-5.3-flash", thinking: ZAI_HAIKU_THINKING },
+    opus: { model: "glm-{v}", thinking: ZAI_OPUS_THINKING },
+    sonnet: { model: "glm-{v}", thinking: ZAI_SONNET_THINKING },
+    haiku: { model: "glm-{v}-flash", thinking: ZAI_HAIKU_THINKING },
   },
   google: GEMINI_TIERS,
   antigravity: GEMINI_TIERS,
@@ -201,13 +203,10 @@ export interface DispatchResult {
   readonly fallbackReason: FallbackReason | undefined;
 }
 
-/** Resolves a Claude-Code-style (tier, effort) pair to an exact model id + effective thinking
- *  level via MODEL_POLICY. `candidates` should already be filtered to one provider (subagent.ts
- *  filters to the parent session's active provider) — model selection is exact id equality
- *  against `candidates`, never a substring or shortest-match heuristic, so a neighbouring tier's
- *  id is structurally unreachable. Every failure path returns the parent's own model and
- *  thinking level unchanged, with a structured `fallbackReason` — this function never throws.
- *  Pure. */
+/** Resolves a Claude-Code-style (tier, effort) pair to a model id + effective thinking level via
+ *  MODEL_POLICY, picking from the parent provider's `candidates` only. Every failure path returns
+ *  the parent's own model and thinking level unchanged, with a structured `fallbackReason` — this
+ *  function never throws. Pure. */
 export function resolveDispatch(params: {
   readonly parent: DispatchParent;
   readonly tier: string | undefined;
@@ -230,16 +229,12 @@ export function resolveDispatch(params: {
   if (!isKnownEffort(effort)) return fallback("effort-unknown");
 
   const policy = MODEL_POLICY[parent.provider][tier];
-  const models = typeof policy.model === "string" ? [policy.model] : policy.model;
-  let match: ModelCandidate | undefined;
-  for (const modelId of models) {
-    match = candidates.find((c) => c.provider === parent.provider && c.id === modelId);
-    if (match) break;
-  }
-  if (!match) return fallback("model-unavailable");
+  const selectors = typeof policy.model === "string" ? [policy.model] : policy.model;
+  const id = pickModel(selectors, candidates.filter((c) => c.provider === parent.provider).map((c) => c.id));
+  if (id === undefined) return fallback("model-unavailable");
 
   return {
-    model: { provider: match.provider, id: match.id },
+    model: { provider: parent.provider, id },
     thinking: policy.thinking[effort],
     tier,
     portableEffort: effort,

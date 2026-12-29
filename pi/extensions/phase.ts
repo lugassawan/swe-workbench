@@ -9,6 +9,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { candidatePool } from "./dispatch-resolver.ts";
+import { pickModel } from "./model-family.ts";
 import { approvalChoice, SUBMIT_PLAN_PARAMS_SCHEMA } from "./phase-dialog.ts";
 import {
   extractPhase,
@@ -29,15 +31,13 @@ export function registerPhase(pi: ExtensionAPI, _root: string): void {
   // True only while our own setModel call is firing its model_select event, so that event
   // does not read as a user override and disarm the phase we just armed.
   let ourFlip = false;
-  // True from plan approval until the next execute-governed before_agent_start discharges
-  // it (any execute turn satisfies the kickoff contract); drives agent_settled below.
+  // True from plan approval until an execute-governed turn discharges it (see agent_settled).
   let kickoffPending = false;
 
-  /** Best-effort flip to the phase's governing model: an unusable provider/candidate notifies
-   *  and stays on the current model — a failed flip must never un-arm the phase (the gate
-   *  still holds). `subject` names the occasion in the warnings (arming vs approval) and
-   *  `failTail` its degraded ending; returns the activated "provider/id" for the caller's
-   *  transition copy, undefined when the flip degraded to a notify. */
+  /** Best-effort flip to the phase's governing model: an unusable provider or candidate pool
+   *  notifies and stays on the current model — a failed flip must never un-arm the phase (the
+   *  gate still holds). `subject` and `failTail` word the warning; returns the activated
+   *  "provider/id", undefined when the flip degraded to a notify. */
   async function flipToPhaseModel(ctx: ExtensionContext, toPhase: Phase, subject: string, failTail: string): Promise<string | undefined> {
     const warn = (detail: string) =>
       ctx.ui.notify(`swe-workbench: ${subject} ${detail} — ${failTail}.`, "warning");
@@ -46,14 +46,16 @@ export function registerPhase(pi: ExtensionAPI, _root: string): void {
       warn(`but the session has no current model to resolve a ${toPhase}-phase model from`);
       return undefined;
     }
-    const candidates = resolvePhaseModels(provider, toPhase);
-    if (candidates === undefined) {
+    const selectors = resolvePhaseModels(provider, toPhase);
+    if (selectors === undefined) {
       warn(`on ${provider}, which has no ${toPhase}-phase model policy`);
       return undefined;
     }
-    const model = candidates.map((id) => ctx.modelRegistry.find(provider, id)).find((found) => found !== undefined);
+    const { models } = candidatePool(ctx, provider);
+    const id = pickModel(selectors, models.map((m) => m.id));
+    const model = models.find((m) => m.id === id);
     if (model === undefined) {
-      warn(`on ${provider}, but none of its ${toPhase}-phase models (${candidates.join(", ")}) are available`);
+      warn(`on ${provider}, but none of its ${toPhase}-phase models (${selectors.join(", ")}) are available`);
       return undefined;
     }
     ourFlip = true;
@@ -65,8 +67,8 @@ export function registerPhase(pi: ExtensionAPI, _root: string): void {
       // swallowed by before_agent_start's catch, silencing this warning and the section append.
       warn(`but activating ${provider}/${model.id} failed`);
     } finally {
-      // setModel awaits its model_select emit before resolving, so this reset only matters
-      // when no event fired (model unchanged / refused) — a stale ourFlip would swallow the next disarm.
+      // setModel awaits its model_select emit, so this only matters when no event fired (model
+      // unchanged or refused) — a stale ourFlip would swallow the next disarm.
       ourFlip = false;
     }
     return undefined;

@@ -38,8 +38,17 @@ export interface TargetDispatch {
   readonly warning: string | undefined;
 }
 
+/** The provider's models a tier may be picked from: the session's scoped models when `--models`
+ *  is set (which also lets a user hold a version), else everything the registry has available.
+ *  Shared by the task tool and the plan/execute phase flip so both pick the same model. */
+export function candidatePool(ctx: ExtensionContext, provider: string) {
+  const poolSource: PoolSource = ctx.scopedModels.length > 0 ? "scoped" : "available";
+  const pool = poolSource === "scoped" ? ctx.scopedModels.map((sm) => sm.model) : ctx.modelRegistry.getAvailable();
+  return { models: pool.filter((m) => m.provider === provider), poolSource };
+}
+
 /** Decides which model (and thinking level) to dispatch the child with, via model-policy.ts's
- *  resolveDispatch — exact id equality against the candidate pool, never a substring or
+ *  resolveDispatch — newest model of the tier's family in the candidate pool, never a substring or
  *  shortest-match heuristic. Undefined `ctx.model` -> both flags omitted (today's
  *  omit-the-flag-entirely fallback; there is no parent model to fall back to). Otherwise: an
  *  unrecognized/missing `spec.model` tier, an unrecognized/missing `spec.effort`, a provider with
@@ -74,11 +83,8 @@ export function resolveTargetDispatch(
     };
   }
 
-  const poolSource: PoolSource = ctx.scopedModels.length > 0 ? "scoped" : "available";
-  const pool = poolSource === "scoped" ? ctx.scopedModels.map((sm) => sm.model) : ctx.modelRegistry.getAvailable();
-  const candidates: ModelCandidate[] = pool
-    .filter((m) => m.provider === ctx.model!.provider)
-    .map((m) => ({ provider: m.provider, id: m.id }));
+  const { models, poolSource } = candidatePool(ctx, ctx.model.provider);
+  const candidates: ModelCandidate[] = models.map((m) => ({ provider: m.provider, id: m.id }));
 
   const result = resolveDispatch({
     parent: {
