@@ -385,10 +385,11 @@ JDK_CALLBACKS = {
 }
 # Found by naming convention: Spring Data fragments and Flyway Java migrations.
 CONVENTION_TYPE_RE = re.compile(r"Impl$|^[VR]\d*(?:_\d+)*__")
+# `fun` is for `fun interface`; a plain `fun` is handled before this set is read.
 KOTLIN_MODIFIERS = {
     "public", "private", "protected", "internal", "open", "final", "abstract", "sealed", "override",
     "operator", "data", "enum", "annotation", "value", "inline", "suspend", "tailrec", "external",
-    "infix", "lateinit", "fun",  # `fun interface`; plain `fun` is handled first "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
+    "infix", "lateinit", "fun", "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
 }
 
 
@@ -503,7 +504,7 @@ class _JvmWalk:
         depth = angle = 0
         for j in range(i + 1, len(self.tokens)):  # no slice: that copies the tail per setter
             tok = self.tokens[j]
-            depth += (tok == "(") - (tok == ")")
+            depth += (tok in ("(", "[")) - (tok in (")", "]"))  # as `_step` counts, or this overruns
             angle += (tok == "<") - (tok == ">")
             if not depth:
                 break

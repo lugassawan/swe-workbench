@@ -769,3 +769,18 @@ def test_fun_interface_keeps_its_annotations_and_marker(tmp_path):
 def test_boot_jar_disabled_in_block_form(tmp_path):
     gradle = "plugins {\n id 'maven-publish'\n id 'org.springframework.boot'\n}\nbootJar {\n    enabled = false\n}\n"
     assert _api_class(tmp_path, {"lib/build.gradle": gradle})["keep_reason"] == "exported API"
+
+
+@pytest.mark.parametrize("modifier", [
+    "const", "expect", "actual", "inner", "companion", "noinline", "crossinline", "lateinit", "infix",
+])
+def test_every_kotlin_modifier_keeps_the_annotation(tmp_path, modifier):
+    rows = _rows(tmp_path, {"src/main/kotlin/a.kt": f"@Keep {modifier} fun handler() {{}}\n"})
+    assert rows["handler"]["keep_class"] == "safe-keep"
+
+
+@pytest.mark.parametrize("rel, line", [("src/A.java", "void setA(]\n"), ("src/A.kt", "fun setA(]\n")])
+def test_mismatched_brackets_after_setters_are_scanned_in_linear_time(tmp_path, rel, line):
+    _write(tmp_path, rel, "class A {\n" + line * 40_000 + "}\n")
+    proc = _run(["--root", str(tmp_path), "--funnel", "grep"], timeout=10)
+    assert proc.returncode == 0, proc.stderr
