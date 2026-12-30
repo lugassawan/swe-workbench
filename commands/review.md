@@ -50,12 +50,12 @@ Parse `$ARGUMENTS` left-to-right:
 - PR mode: `gh pr diff <N> --name-only`
 - Local-diff mode: `git diff --name-only` (unstaged → staged → `origin/main...HEAD` cascade)
 
-Apply these inference rules **in precedence order** and report every match. For rules that inspect diff content (3, 4), read the full diff from the same source (`gh pr diff <N>` or the local-diff cascade):
+Apply these inference rules **in precedence order** and report every match. For rule 3, which inspects diff content, read the full diff from the same source (`gh pr diff <N>` or the local-diff cascade):
 
-1. **dependency** — ALL changed files are manifest or lockfiles: `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `go.mod`, `go.sum`, `requirements*.txt`, `pyproject.toml`, `poetry.lock`, `uv.lock`, `yarn.lock`, `pnpm-lock.yaml`.
+1. **dependency** — ANY changed file is a manifest or lockfile: `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `go.mod`, `go.sum`, `requirements*.txt`, `pyproject.toml`, `poetry.lock`, `uv.lock`, `yarn.lock`, `pnpm-lock.yaml`.
 2. **security** — diff touches secret-handling, auth, or input-parsing surfaces: paths matching `**/auth*`, `**/security*`, `**/middleware*`, `**/sessions*`, `**/.env*`, `**/secrets*`, `**/parsers/**`, `**/serializers/**`.
-3. **accessibility** — ALL changed files are frontend surfaces (`*.jsx`, `*.tsx`, `*.html`, `*.css`, `*.svelte`, `*.vue`) AND the diff content includes interactive markup (`<button`, `<input`, `<a `, `<form`, `<dialog`, `role=`, `aria-`).
-4. **performance** — diff touches perf-sensitive hot-path globs (`**/cache/**`, `**/queries/**`, `**/db/**`, `**/index*`, `**/search*`) AND the diff is small (< 200 lines changed).
+3. **accessibility** — ANY changed file is a frontend surface (`*.jsx`, `*.tsx`, `*.html`, `*.css`, `*.svelte`, `*.vue`) AND the diff content includes interactive markup (`<button`, `<input`, `<a `, `<form`, `<dialog`, `role=`, `aria-`).
+4. **performance** — diff touches perf-sensitive hot-path globs (`**/cache/**`, `**/queries/**`, `**/db/**`, `**/index*`, `**/search*`).
 5. **general** — what always runs; a match above never replaces it.
 
 > **Note:** `tests`, `contributor-trust`, and `ux` are intentionally never suggested — all must be requested explicitly. `tests` rationale: test files are also valid targets for general review, and the general reviewer already applies its Tests lens to them. `contributor-trust` rationale: author signal and pattern-risk checks only make sense on PRs from external contributors; suggesting it on local diffs would add noise with no signal. `ux` rationale: UX-only diffs are rare and subjective; the caller must opt in deliberately to avoid noisy UX reports on backend-only changes; the general reviewer's UX lens still applies.

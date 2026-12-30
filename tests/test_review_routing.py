@@ -387,3 +387,19 @@ class TestAutoModeIsAlwaysGeneral:
         assert "Deeper pass available: --mode" in step
         assert "report every match" in step
         assert "first match wins" not in step
+
+
+class TestDeeperPassSuggestionRules:
+    """A suggestion replaces nothing, so the rules must not stay as narrow as exclusive routes."""
+
+    def _rule(self, name: str) -> str:
+        text = REVIEW_PATH.read_text(encoding="utf-8")
+        return next(line for line in text.splitlines() if re.match(rf"\d\. \*\*{name}\*\*", line))
+
+    @pytest.mark.parametrize("name", ["dependency", "accessibility"])
+    def test_one_matching_file_is_enough(self, name):
+        rule = self._rule(name)
+        assert "ANY changed file" in rule and "ALL changed files" not in rule
+
+    def test_performance_has_no_size_cap(self):
+        assert "200 lines" not in self._rule("performance")

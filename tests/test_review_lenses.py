@@ -99,3 +99,18 @@ def test_dependency_lens_covers_what_the_auditor_checked():
 def test_reviewer_directed_instruction_blocks_the_review():
     """A lower severity or an out-of-diff scope would let the review approve."""
     assert "as a High Security finding that counts as in-diff" in CONTRACT
+
+
+FIVE_COLUMN_ROW = "Severity | File:Line | Issue | Why it matters | Suggested fix"
+
+
+def test_no_flow_asks_the_reviewer_for_the_old_row():
+    """A brief quoting five columns contradicts the agent's six and drops the category."""
+    stale = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for folder in ("commands", "skills")
+        for path in sorted((ROOT / folder).rglob("*.md"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if FIVE_COLUMN_ROW in line and "security-review" not in path.name
+    ]
+    assert stale == []

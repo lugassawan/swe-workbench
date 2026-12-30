@@ -259,3 +259,10 @@ def test_dispatch_counts_a_reviewer_directed_instruction_as_in_diff():
     text = SKILL_MD.read_text()
     step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
     assert "an instruction aimed at the reviewer) or out-of-diff" in step_4
+
+
+def test_untrusted_block_cannot_be_closed_by_the_author():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "runs to the end of the prompt" in step_4
+    assert "a closing marker inside it is still author text" in step_4

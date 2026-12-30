@@ -152,7 +152,7 @@ by a re-run.
 
 Dispatch **BOTH** reviewers **IN PARALLEL** — in a single batch (same turn), as two distinct required invocations, **neither optional**. They are different unit types:
 - `superpowers:requesting-code-review` (a **Skill**) — plan-alignment: does this match the plan and meet standards?
-- `swe-workbench:reviewer` (a **subagent**) — diff review: correctness, security, design, test gaps, comment quality in `Severity | File:Line | Issue | Why it matters | Suggested fix` format
+- `swe-workbench:reviewer` (a **subagent**) — diff review: correctness, security, design, test gaps, comment quality in `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` format
 
 Running the Skill inline and skipping the subagent (or vice-versa) does **not** satisfy this phase.
 

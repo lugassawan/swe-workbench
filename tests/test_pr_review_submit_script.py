@@ -3496,3 +3496,17 @@ def test_rendered_findings_do_not_match_just_below_the_0_4_threshold():
     a = _row(issue="alpha bravo", why="charlie", fix="delta echo", line=12)
     b = _row(issue="alpha bravo", why="charlie", fix="foxtrot golf hotel")
     assert _rendered_thread_match(a, b) is False
+
+
+def _named_categories():
+    contract = (ROOT / "shared" / "agents" / "review-contract.md").read_text(encoding="utf-8")
+    command = (ROOT / "commands" / "review.md").read_text(encoding="utf-8")
+    steps = re.findall(r"category `([^`]+)`|from this step `([^`]+)`", contract)
+    mapping = re.search(r"set `category` from the mode \(([^)]+)\)", command)
+    return sorted({a or b for a, b in steps} | set(re.findall(r"`([^`]+)`", mapping.group(1))))
+
+
+@pytest.mark.parametrize("category", _named_categories())
+def test_category_named_by_a_step_or_mode_is_posted_with_an_icon(category):
+    headline = prs.render_finding(_row(category=category), pr_level=False).splitlines()[0]
+    assert headline == f"**High** · {prs._CATEGORY_ICONS[category.casefold()]} {category} — issue on line2"
