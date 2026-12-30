@@ -171,7 +171,7 @@ def test_program_cannot_be_run(work, code):
     assert "status=126" in attempt(f"{code}; echo status=$?", work).stdout
 
 
-@pytest.mark.parametrize("name", ["node", "bun", "deno", "swift", "php", "luajit", "Python"])
+@pytest.mark.parametrize("name", ["node", "bun", "deno", "swift", "php", "luajit", "Python", "pypy3", "lldb", "julia"])
 def test_interpreter_cannot_be_run_by_any_path(work, name):
     script = work / name
     script.write_text("#!/bin/sh\necho escaped\n")

@@ -600,6 +600,8 @@ GIT_LISTINGS = {
 RISKY_ASSIGNMENT = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)="
 # Arguments that write, or run another program.
 RISKY_ARGUMENTS = {
+    # -f runs a program from a file, which the awk check below cannot see.
+    "awk": r"-f.*|--file.*",
     "find": r"-(delete|exec|execdir|ok|okdir|fls|fprint.*)",
     "git": r"-[A-Za-z]*O.*|--open-files-in-pager.*|--ext-diff|--textconv",
     "rg": r"--(pre|hostname-bin)(=.*)?",
@@ -748,7 +750,9 @@ def _names_credential(code: str) -> bool:
     # "git show HEAD:.env" reads git objects, which the sandbox's path rules cannot see.
     if any(folder in code.lower() for folder in SECRET_FOLDERS):
         return True
-    return any(_credential(word) for word in re.split(r"""[\s'"`;|&()<>=:{},\[\]]+""", code))
+    # Also with quotes and backslashes removed, as the shell removes them from HEAD:.e""nv.
+    texts = (code, re.sub(r"""['"\\]""", "", code))
+    return any(_credential(word) for text in texts for word in re.split(r"""[\s'"`;|&()<>=:{},\[\]]+""", text))
 
 
 def _sandboxed_input(request: dict) -> dict | None:

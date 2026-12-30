@@ -32,7 +32,8 @@ The kernel then enforces read-only:
   unix sockets.
 - `osascript`, `open`, `launchctl`, `security`, `defaults`, `pbcopy`, `pbpaste`
   and setuid programs such as `ps` cannot be run. Neither can `perl`, `ruby`,
-  `node`, `bun`, `deno`, `swift`, `php` or `luajit`, nor, from shell code,
+  `node`, `bun`, `deno`, `swift`, `php`, `luajit`, `pypy`, `lldb` or `julia`, nor,
+  from shell code,
   `python`. Other processes cannot be signalled.
 - Credential files cannot be read, by any name or through a symlink: the list
   [below](#credentials), plus `.claude.json`, shell and database history,
