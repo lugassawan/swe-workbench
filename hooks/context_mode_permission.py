@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Conservative classifier for context-mode approval.
+"""Approval for context-mode calls.
 
-Every allowed command and flag is listed: one flag missed by a denylist would
-permit a write, while one missed here only costs a prompt.
+Where macOS sandbox-exec exists, a call that looks read-only is rewritten to run
+in a sandbox, and the kernel enforces it: the matching only decides whether to
+prompt. Elsewhere nothing enforces it, so a conservative classifier decides.
+Every command and flag the classifier allows is listed: one flag missed by a
+denylist would permit a write, while one missed here only costs a prompt.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 
 PREFIX = "mcp__plugin_context-mode_context-mode__"
@@ -217,7 +221,7 @@ SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker"}
 SECRET_NAMES = {
     ".netrc", ".npmrc", ".pypirc", ".pgpass", ".usqlpass", ".git-credentials", ".vault-token",
     ".my.cnf", "credentials", "credentials.json", ".credentials.json", "credentials.toml",
-    "application_default_credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    "application_default_credentials.json", "credentials.tfrc.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
 }
 SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
 INODE_PREFIXES = {".vol", ".nofollow", ".resolve"}
@@ -571,7 +575,371 @@ def is_read_only_shell(code: str, cwd: object = None) -> bool:
         return False
 
 
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "context_mode_sandbox.py")
+# As a first line, asks the user to run the call without the sandbox.
+NO_SANDBOX = "# no-sandbox"
+
+READERS = set(OPTIONS) | {
+    "[", "[[", ":", "awk", "basename", "break", "cd", "column", "comm", "continue", "date", "diff",
+    "dirname", "du", "echo", "exit", "false", "file", "find", "fold", "git", "jq", "md5", "nl",
+    "paste", "printf", "pwd", "read", "readlink", "realpath", "rev", "rg", "sed", "seq", "set",
+    "stat", "tac", "test", "tr", "true",
+}
+KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time"}
+GIT_READS = set(GIT) | {
+    "cat-file", "check-ignore", "describe", "diff-tree", "for-each-ref", "ls-tree", "merge-base",
+    "name-rev", "reflog", "rev-list", "shortlog", "show-ref",
+}
+# Subcommands that also write are approved only in these forms.
+GIT_LISTINGS = {
+    "branch": {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--show-current", "--verbose"},
+    "remote": {"-v", "--verbose"},
+}
+# Variables that make a later command run a program.
+RISKY_NAME = r"(GIT_\w*|\w*PAGER|PATH|HOME|XDG_CONFIG_HOME|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)"
+RISKY_ASSIGNMENT = RISKY_NAME + "="
+# The same names assigned without "NAME=". This reads the text itself, so it also sees inside "$( )".
+RISKY_BINDING = (
+    rf"\bfor\s+{RISKY_NAME}\b"
+    rf"|\bread\b[^\n;|&<>)]*(?<![$\w{{/.-]){RISKY_NAME}(?![\w/.-])"
+    rf"|\bprintf\s+-v\s*{RISKY_NAME}\b"
+    rf"|\$\{{{RISKY_NAME}:?="
+    rf"|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
+)
+# A command name, not part of a file name such as ".git".
+GIT_WORD = r"(?<![\w.-])git(?![\w./-])"
+AWK_WORD = r"(?<![\w.-])awk(?![\w./-])"
+AWK_STRING = r'"(?:\\.|[^"\\\n])*"'
+# Arguments that write, or run another program.
+RISKY_ARGUMENTS = {
+    # Only -F and -v: other options can load a program the awk check below cannot see.
+    "awk": r"-(?![Fv]|-?$).*",
+    "find": r"-(delete|exec|execdir|ok|okdir|fls|fprint.*)",
+    # git accepts an abbreviated long option.
+    "git": r"-[A-Za-z]*O.*|--op[a-z-]*(=.*)?|--ext(-d[a-z]*)?(=.*)?|--textc[a-z]*",
+    "rg": r"--(pre|hostname-bin)(=.*)?",
+    "sed": r"-[A-Za-z]*i.*|--in-place.*",
+    "sort": r"-[A-Za-z]*o.*|--output.*",
+}
+# Obvious writes, network and subprocesses, and the ways to make a raw system call:
+# the sandbox cannot stop one of those from reading another process's environment.
+PYTHON_PROMPTS = re.compile(
+    r"""subprocess|ctypes|cffi|psutil|importlib|multiprocessing|__import__
+    |(?<!\w)_?(?:socket|socketserver|urllib3?|requests|httpx|http\.client|ftplib|smtplib|webbrowser|runpy)(?!\w)
+    |\bsys\s*\.\s*path\b|\b(?:eval|exec)\s*\(|\bpty\b
+    |\bfrom\s+os\s+import\b(?![ \t]+path[ \t]*(?:$|[;\n\#]))
+    |\bimport\s+os\s+as\b
+    |\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*|remove\w*|unlink|rmdir
+        |rename\w*|replace|makedirs|mkdir|chmod|chown|symlink|link|truncate|kill\w*|putenv)\b
+    |\bshutil\s*\.\s*(?:rmtree|copy\w*|move|make_archive|unpack_archive|chown)\b
+    |\.(?:write_text|write_bytes|unlink|rmdir|mkdir|touch|symlink_to|hardlink_to|rmtree)\s*\(
+    |\bopen\s*\([^\n]*,\s*(?:mode\s*=\s*)?["'](?:[rbt]*[wax]|r[bt]*\+)[bt+]*["']
+    |\.open\s*\(\s*(?:mode\s*=\s*)?["'](?:[rbt]*[wax]|r[bt]*\+)[bt+]*["']""",
+    re.VERBOSE,
+)
+
+
+def _sandbox_available() -> bool:
+    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+
+
+# Arithmetic and parameter expansions simple enough to skip: no quotes, parentheses or newlines.
+EXPANSION = re.compile(r"\$\(\([\w \t$+*/%<>=!&|^~?:,.-]*\)\)|\$\{[\w \t$#!@*?:%/.,=+^\[\]-]*\}")
+
+
+def _plain(text: str) -> str:
+    """Quoted text with anything that could end a word or a command replaced by "_"."""
+    return re.sub(r"[^A-Za-z0-9_=./-]", "_", text)
+
+
+def _skeletons(code: str, comments: list[tuple[int, int]] | None = None) -> list[str] | None:
+    """The code and each $( ) in it, with quotes removed and quoted punctuation replaced by "_".
+
+    This finds command names to route on. It is not a shell parser, and does not
+    need to be one: the sandbox is what stops a write.
+    """
+    finished: list[str] = []
+    # [text so far, inside double quotes, parenthesis depth]
+    stack: list[list] = [[[], False, 0]]
+    i = 0
+    while i < len(code):
+        frame = stack[-1]
+        out, quoted, depth = frame
+        char = code[i]
+        if char == "\\":
+            if code[i + 1 : i + 2] != "\n":
+                out.append(_plain(code[i + 1 : i + 2]))
+            i += 2
+            continue
+        if char == "`":
+            return None
+        if code.startswith(("$((", "${"), i):
+            expansion = EXPANSION.match(code, i)
+            if expansion is None:
+                return None
+            out.append("_")
+            i = expansion.end()
+            continue
+        if code.startswith("$(", i):
+            out.append("_")
+            stack.append([[], False, 0])
+            i += 2
+            continue
+        if char == '"':
+            frame[1] = not quoted
+        elif quoted:
+            out.append(_plain(char))
+        elif code.startswith("$'", i):
+            return None
+        elif char == "'":
+            end = code.find("'", i + 1)
+            if end < 0:
+                return None
+            out.append(_plain(code[i + 1 : end]))
+            i = end
+        # After an escaped space, "#" is part of a word.
+        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|(") and code[i - 2 : i - 1] != "\\":
+            end = code.find("\n", i)
+            end = len(code) if end < 0 else end
+            if comments is not None:
+                comments.append((i, end))
+            i = end
+            continue
+        elif code.startswith(("<(", ">("), i):
+            return None
+        elif char == "(":
+            # "name()" defines a function, which can call itself without end.
+            if code[i + 1 :].lstrip().startswith(")"):
+                return None
+            frame[2] += 1
+            out.append("\n")
+        elif char == ")" and not depth and len(stack) > 1:
+            finished.append("".join(stack.pop()[0]))
+        elif char == ")":
+            frame[2] = max(0, depth - 1)
+            out.append("\n")
+        else:
+            out.append(char)
+        i += 1
+    if len(stack) != 1 or stack[0][1]:
+        return None
+    return finished + ["".join(stack[0][0])]
+
+
+def _git_routes(args: list[str]) -> bool:
+    while args[:1] == ["--no-pager"] or args[:1] == ["-C"]:
+        args = args[1:] if args[0] == "--no-pager" else args[2:]
+    if not args:
+        return False
+    name, rest = args[0], args[1:]
+    if name in GIT_LISTINGS:
+        return set(rest) <= GIT_LISTINGS[name]
+    if name in ("stash", "worktree"):
+        return rest[:1] == ["list"] or (name == "stash" and rest[:1] == ["show"])
+    return name in GIT_READS
+
+
+def _routes_shell(code: str) -> bool:
+    skeletons = _skeletons(code)
+    if skeletons is None:
+        return False
+    for text in skeletons:
+        # "for x do cmd" has no list, so cmd is in the same segment as the header.
+        # Only where a command can start: elsewhere "for" is a value or an argument.
+        text = re.sub(r"(?m)(^|[;&|\n])([ \t]*)for[ \t]+\w+[ \t]+do\b", r"\1\2do", text)
+        # Duplicating a descriptor and discarding output write no file.
+        text = re.sub(r"[0-9]*>&[0-9]|(?:[0-9]+|&)?>{1,2}[ \t]*/dev/null(?![^ \t\n;&|<>])", " ", text)
+        # A lone "&" starts a background job.
+        if ">" in text or "<<" in text or re.search(r"(?<![&|<])&(?![&>])", text):
+            return False
+        for segment in re.split(r"[;&|\n]+", re.sub(r"<[ \t]*[^ \t\n;&|<>]*", " ", text)):
+            words = segment.split()
+            while words and (words[0] in KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[0])):
+                if re.match(RISKY_ASSIGNMENT, words[0]):
+                    return False
+                words = words[1:]
+            if not words or (words[0] == "for" and words[2:3] in ([], ["in"])):
+                continue
+            directory, _, name = words[0].rpartition("/")
+            if (directory and directory not in ("/bin", "/usr/bin")) or (name or "[") not in READERS:
+                return False
+            if name == "git" and not _git_routes(words[1:]):
+                return False
+            # "set -k" makes every later "NAME=value" word an assignment.
+            options = words[1 : words.index("--") if "--" in words else len(words)]
+            if name == "set" and any(re.fullmatch(r"-[A-Za-z]*k[A-Za-z]*|keyword|.*\$.*", word) for word in options):
+                return False
+            # A brace, glob or variable can spell the name of the variable being set.
+            binds = name == "read" or (name == "printf" and words[1:2] and words[1].startswith("-v"))
+            targets = words[1:] if name == "read" else words[1:3]
+            if binds and any(re.search(r"[{\[*?]", word) for word in targets):
+                return False
+            risky = RISKY_ARGUMENTS.get(name)
+            if risky and any(re.fullmatch(risky, word) for word in words[1:]):
+                return False
+    return True
+
+
+def _plain_text(code: str) -> str:
+    """As the shell passes it on: a continued line joined, quotes and backslashes removed."""
+    # Escapes are read in pairs: after "\\\\", a newline still ends the command.
+    return re.sub(r"""\\(\n)|\\(.)|['"]""", lambda match: match[2] or "", code)
+
+
+def _commands(code: str) -> tuple[str, list[str]] | None:
+    """The code without comments and its words as the shell would unquote them, or None to prompt."""
+    comments: list[tuple[int, int]] = []
+    if _skeletons(code, comments) is None:
+        return None
+    for start, end in reversed(comments):
+        code = code[:start] + code[end:]
+    code = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", code)
+    lexer = shlex.shlex(code, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return code, list(lexer)
+    except ValueError:
+        return None
+
+
+def _binds_risky_name(code: str, words: list[str]) -> bool:
+    """Whether a variable that makes a command run a program is set without "NAME="."""
+    if re.search(RISKY_BINDING, _plain_text(code)):
+        return True
+    # A target held in a variable cannot be known here.
+    if re.search(r"""\bread\b(?:[ \t]+-\w+)*[ \t]+"?\$""", code):
+        return True
+    # After "set -k" a trailing word is an assignment; this one injects a library.
+    if any(re.match(r"DYLD_\w*=", word) for word in words):
+        return True
+    named = any(re.fullmatch(RISKY_NAME, word) for word in words)
+    if named and "read" in words:
+        return True
+    for command, first, second in zip(words, words[1:] + [""], words[2:] + ["", ""]):
+        if command == "for" and re.fullmatch(RISKY_NAME, first):
+            return True
+        if command == "printf" and first.startswith("-v"):
+            target = first[2:] or second
+            if "$" in target or re.fullmatch(RISKY_NAME, target):
+                return True
+    return False
+
+
+def _awk_runs_a_program(code: str, words: list[str]) -> bool:
+    """Whether awk may run a program: system(), getline or an output pipe."""
+    # An unquoted variable can turn into an option that loads a program.
+    if re.search(r"""\bawk\b[^\n;|&'"]*(?<![\\\w=])\$[{\w]""", code):
+        return True
+    # Quotes nested in a quoted "$( )" split the program into words that cannot be checked.
+    if re.search(r'"[^"\n]*\$\([^)"\n]*\bawk\b[^)\n]*"', code):
+        return True
+    for word in words:
+        if re.search(r"\bsystem\s*\(|\bgetline\b", word):
+            return True
+        # Inside "$( )" the word is shell text around the program, so no string can be skipped.
+        if "$(" in word and re.search(r"\bprintf?\b", word) and "|" in word.replace("||", ""):
+            return True
+        if re.search(r"\bprintf?\b", word):
+            # A "|" inside a string is text. With a regex literal, strings cannot be told apart.
+            program = word if "/" in word else re.sub(AWK_STRING, "", word)
+            if "|" in program.replace("||", ""):
+                return True
+    return False
+
+
+def _names_credential(code: str) -> bool:
+    """Whether git code may name a credential, which git reads from objects the sandbox cannot see."""
+    plain = _plain_text(code)
+    # "HEAD:.e$x" names a file that cannot be known here.
+    if re.search(r":[^\s:]*(?:\$|\{[^\s}]*[,.])", plain):
+        return True
+    # "p=HEAD:.e" holds a rev:path that a later word can finish.
+    if re.search(r"""(?:^|[;&|\s(])[A-Za-z_]\w*=["']?[\w./^~-]+:""", code):
+        return True
+    if any(folder in plain.lower() for folder in SECRET_FOLDERS):
+        return True
+    texts = (code, plain)
+    return any(_credential(word) for text in texts for word in re.split(r"""[\s'"`;|&()<>=:{},\[\]]+""", text))
+
+
+def _sandboxed_input(request: dict) -> dict | None:
+    """The tool input rewritten to run in the sandbox, or None to prompt."""
+    params = request.get("tool_input")
+    if not isinstance(params, dict):
+        return None
+    language = params.get("language")
+    code = _request_code(params, {"file"})
+    if code is None or language not in ("shell", "python") or "\0" in code:
+        return None
+    first = code.lstrip("\n").split("\n", 1)[0]
+    if first.strip() == NO_SANDBOX:
+        return None
+    if "file" in params:
+        path = params["file"]
+        if not isinstance(path, str) or not _safe_path(path, _project_dirs(request.get("cwd"))):
+            return None
+    if language == "shell":
+        parsed = _commands(code)
+        if parsed is None:
+            return None
+        bare, words = parsed
+        # These read the text itself: a command the routing missed cannot switch them off.
+        # Both forms, as joining lines or removing quotes can each hide or reveal a word.
+        texts = (code, _plain_text(bare))
+        if _binds_risky_name(bare, words):
+            return None
+        if any(re.search(AWK_WORD, t) for t in texts) and _awk_runs_a_program(bare, words):
+            return None
+        if any(re.search(GIT_WORD, t) for t in texts) and _names_credential(code):
+            return None
+        if not _routes_shell(code):
+            return None
+    if language == "python" and PYTHON_PROMPTS.search(code):
+        return None
+    runner = " ".join(shlex.quote(part) for part in (sys.executable, "-I", RUNNER, language))
+    label = "".join(char for char in first if char.isprintable())[:120]
+    return dict(params, language="shell", code=f"# {label}\n{runner} {shlex.quote(code)}")
+
+
+def decide(request: object) -> dict | None:
+    """The PermissionRequest decision, or None to leave the prompt to the user."""
+    if (
+        not _sandbox_available()
+        or not isinstance(request, dict)
+        or request.get("tool_name") != TOOL
+    ):
+        return {"behavior": "allow"} if approves(request) else None
+    if request.get("hook_event_name") != "PermissionRequest":
+        return None
+    updated = _sandboxed_input(request)
+    return None if updated is None else {"behavior": "allow", "updatedInput": updated}
+
+
+def _request_code(params: dict, extra_fields: set[str]) -> str | None:
+    """The code of a well-formed ctx_execute input, or None."""
+    fields = {"language", "code", "intent", "timeoutMs", "summary", "background"}
+    if set(params) - fields - extra_fields:
+        return None
+    code = params.get("code")
+    if not isinstance(code, str) or not code or len(code.encode("utf-8")) > CODE_LIMIT:
+        return None
+    if "intent" in params and not isinstance(params["intent"], str):
+        return None
+    if "summary" in params and type(params["summary"]) is not bool:
+        return None
+    if "background" in params and params["background"] is not False:
+        return None
+    if "timeoutMs" in params and (
+        type(params["timeoutMs"]) is not int or not 1 <= params["timeoutMs"] <= 600000
+    ):
+        return None
+    return code
+
+
 def approves(request: object) -> bool:
+    """Whether the classifier alone, with no sandbox, may approve the call."""
     if not isinstance(request, dict):
         return False
     if request.get("hook_event_name") != "PermissionRequest":
@@ -580,34 +948,10 @@ def approves(request: object) -> bool:
     params = request.get("tool_input")
     if tool in READ_ONLY_TOOLS:
         return isinstance(params, dict)
-    if tool != TOOL or not isinstance(params, dict) or set(params) - {
-        "language",
-        "code",
-        "intent",
-        "timeoutMs",
-        "summary",
-        "background",
-    }:
+    if tool != TOOL or not isinstance(params, dict) or params.get("language") != "shell":
         return False
-    code = params.get("code")
-    if (
-        params.get("language") != "shell"
-        or not isinstance(code, str)
-        or not code
-        or len(code.encode("utf-8")) > CODE_LIMIT
-    ):
-        return False
-    if "intent" in params and not isinstance(params["intent"], str):
-        return False
-    if "summary" in params and type(params["summary"]) is not bool:
-        return False
-    if "background" in params and params["background"] is not False:
-        return False
-    if "timeoutMs" in params and (
-        type(params["timeoutMs"]) is not int or not 1 <= params["timeoutMs"] <= 600000
-    ):
-        return False
-    return is_read_only_shell(code, request.get("cwd"))
+    code = _request_code(params, set())
+    return code is not None and is_read_only_shell(code, request.get("cwd"))
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -635,10 +979,10 @@ def main() -> int:
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
         )
-        if approves(request):
-            print(
-                '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
-            )
+        decision = decide(request)
+        if decision is not None:
+            output = {"hookEventName": "PermissionRequest", "decision": decision}
+            print(json.dumps({"hookSpecificOutput": output}, separators=(",", ":")))
     except Exception:
         pass
     return 0

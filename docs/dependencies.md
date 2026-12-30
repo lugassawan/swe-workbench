@@ -14,7 +14,8 @@ Install them via `/plugin marketplace add …` + `/plugin install …` before us
 
 The opt-in permission hook requires the context-mode MCP server and
 `python3` on Claude Code's hook PATH. It supports trusted macOS/Linux shell
-environments only; the plugin does not install context-mode. See the
+environments only; the plugin does not install context-mode. On macOS it uses the
+system's `/usr/bin/sandbox-exec`. See the
 [hook instructions and security boundary](hooks.md#opt-in-context-mode-approval).
 
 ## Browser automation (optional, feature-gated)

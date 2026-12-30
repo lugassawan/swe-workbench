@@ -1,0 +1,101 @@
+; Profile for context-mode calls that context_mode_permission.py approves.
+; Everything is denied unless listed. Later rules win over earlier ones.
+(version 1)
+(deny default)
+
+(allow process-fork)
+; Only installed programs run, never one from the work tree, however the code spells it.
+(allow process-exec*
+    (subpath "/bin") (subpath "/sbin") (subpath "/usr") (subpath "/System")
+    (subpath "/Library") (subpath "/Applications") (subpath "/opt/homebrew") (subpath "/nix/store")
+    (subpath (param "RUNTIME"))
+    (subpath (string-append (param "HOME") "/.local/bin"))
+    (subpath (string-append (param "HOME") "/.local/share/mise/installs"))
+    (subpath (string-append (param "HOME") "/.cargo/bin"))
+    (subpath (string-append (param "HOME") "/.asdf/installs"))
+    (subpath (string-append (param "HOME") "/.pyenv/versions")))
+; The same folders for libraries, so none from the work tree can be injected or imported.
+; The other two hold the system's own library cache.
+(deny file-map-executable)
+(allow file-map-executable
+    (subpath "/bin") (subpath "/sbin") (subpath "/usr") (subpath "/System")
+    (subpath "/Library") (subpath "/Applications") (subpath "/opt/homebrew") (subpath "/nix/store")
+    (subpath (param "RUNTIME"))
+    (subpath (string-append (param "HOME") "/.local/bin"))
+    (subpath (string-append (param "HOME") "/.local/share/mise/installs"))
+    (subpath (string-append (param "HOME") "/.cargo/bin"))
+    (subpath (string-append (param "HOME") "/.asdf/installs"))
+    (subpath (string-append (param "HOME") "/.pyenv/versions"))
+    (subpath "/private/preboot") (subpath "/private/var/db/dyld"))
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+
+(allow file-read*)
+; /dev/null is the only thing that can be written.
+(allow file-write-data (literal "/dev/null"))
+(deny file-read-data (regex #"^/dev/"))
+(allow file-read-data
+    (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")
+    (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
+(allow file-ioctl (literal "/dev/dtracehelper"))
+
+; Only the names tools need. This does not protect other processes' arguments and
+; environment: that read is a sysctl no rule here stops (see below).
+(allow sysctl-read
+    (sysctl-name-prefix "hw.")
+    (sysctl-name-prefix "vm.")
+    (sysctl-name "kern.argmax" "kern.hostname" "kern.maxfilesperproc" "kern.ngroups"
+        "kern.osproductversion" "kern.osrelease" "kern.ostype" "kern.osvariant_status"
+        "kern.osversion" "kern.secure_kernel" "kern.usrstack64" "kern.version"
+        "sysctl.name2oid" "sysctl.proc_translated" "security.mac.lockdown_mode_state"))
+
+(allow mach-lookup
+    (global-name "com.apple.bsd.dirhelper")
+    (global-name "com.apple.system.opendirectoryd.libinfo"))
+
+; Programs that act through another process.
+(deny process-exec*
+    (literal "/usr/bin/osascript") (literal "/usr/bin/open") (literal "/bin/launchctl")
+    (literal "/usr/bin/security") (literal "/usr/bin/defaults")
+    (literal "/usr/bin/pbcopy") (literal "/usr/bin/pbpaste"))
+
+; Reading another process's arguments and environment is a raw system call that no rule
+; here stops, not even a sysctl-read deny. So the interpreters that can make one are refused,
+; in either letter case. Python is refused only to shell code: routing screens Python code.
+(deny process-exec* (regex #"/([pP][eE][rR][lL]|[rR][uU][bB][yY]|[nN][oO][dD][eE]|[bB][uU][nN]|[dD][eE][nN][oO]|[sS][wW][iI][fF][tT]|[pP][hH][pP]|[lL][uU][aA][jJ][iI][tT]|[pP][yY][pP][yY]|[lL][lL][dD][bB]|[jJ][uU][lL][iI][aA]|[jJ][aA][vV][aA]|[jJ][sS][hH][eE][lL][lL]|[sS][wW][iI][fF][tT]-[fF][rR][oO][nN][tT][eE][nN][dD]|[pP][wW][sS][hH]|[tT][cC][lL][sS][hH]|[wW][iI][sS][hH]|[eE][xX][pP][eE][cC][tT])[-0-9.]*$"))
+(if (equal? (param "MODE") "shell")
+    (deny process-exec* (regex #"/[pP][yY][tT][hH][oO][nN][-0-9.]*t?$")))
+
+; Credentials. Classes cover both cases: the default macOS filesystem ignores case.
+(deny file-read-data file-read-xattr
+    ; directories
+    (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[gG][nN][uU][pP][gG]|[kK][uU][bB][eE]|[dD][oO][cC][kK][eE][rR])(/|$)")
+    ; .env and .env.*
+    (regex #"/\.[eE][nN][vV]")
+    ; names
+    (regex #"/\.([nN][eE][tT][rR][cC]|[nN][pP][mM][rR][cC]|[pP][yY][pP][iI][rR][cC]|[pP][gG][pP][aA][sS][sS]|[uU][sS][qQ][lL][pP][aA][sS][sS])$")
+    (regex #"/\.([gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]|[vV][aA][uU][lL][tT]-[tT][oO][kK][eE][nN]|[mM][yY]\.[cC][nN][fF])$")
+    (regex #"/\.?[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS](\.[tT][fF][rR][cC])?(\.[jJ][sS][oO][nN]|\.[tT][oO][mM][lL])?$")
+    (regex #"/[aA][pP][pP][lL][iI][cC][aA][tT][iI][oO][nN]_[dD][eE][fF][aA][uU][lL][tT]_[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]\.[jJ][sS][oO][nN]$")
+    (regex #"/[iI][dD]_([rR][sS][aA]|[dD][sS][aA]|[eE][cC][dD][sS][aA]|[eE][dD]25519)$")
+    ; suffixes
+    (regex #"\.([eE][nN][vV]|[pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])$")
+    ; folders
+    (regex #"\.[cC][oO][nN][fF][iI][gG]/([uU][sS][qQ][lL]|[gG][cC][lL][oO][uU][dD])(/|$)")
+    (regex #"[aA][pP][pP][lL][iI][cC][aA][tT][iI][oO][nN] [sS][uU][pP][pP][oO][rR][tT]/[uU][sS][qQ][lL](/|$)")
+    (regex #"/[gG][hH]/[hH][oO][sS][tT][sS]\.[yY][mM][lL]$")
+    ; Claude Code, shell history, keychains and browsers
+    (regex #"/\.[cC][lL][aA][uU][dD][eE]\.[jJ][sS][oO][nN]")
+    (regex #"/\.(zsh|bash|python|node_repl|psql|mysql|sqlite|rediscli)_history")
+    (regex #"/\.(zsh|bash)_sessions(/|$)")
+    (regex #"/fish_history$")
+    (regex #"/Library/(Keychains|Cookies|Safari)(/|$)")
+    (regex #"/Library/Containers/com\.apple\.Safari(/|$)")
+    (regex #"/Library/Application Support/(Google/Chrome|BraveSoftware|Firefox|Microsoft Edge|Chromium|Arc)(/|$)"))
+
+; Env templates hold no secrets, and git reports a tracked file it cannot open as modified.
+(allow file-read-data file-read-xattr
+    (regex #"/\.env\.(example|sample|template)$"))
+; A source folder may be called credentials: its files stay readable, so let it be listed.
+(allow file-read-data
+    (require-all (vnode-type DIRECTORY) (regex #"/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]$")))
