@@ -32,8 +32,8 @@ The kernel then enforces read-only:
   unix sockets.
 - `osascript`, `open`, `launchctl`, `security`, `defaults`, `pbcopy`, `pbpaste`
   and setuid programs such as `ps` cannot be run. Neither can `perl`, `ruby`,
-  `node`, `bun`, `deno`, `swift`, `php`, `luajit`, `pypy`, `lldb` or `julia`, nor,
-  from shell code,
+  `node`, `bun`, `deno`, `swift`, `php`, `luajit`, `pypy`, `lldb`, `julia`, `java`, `jshell`, `swift-frontend` or
+  `pwsh`, nor, from shell code,
   `python`. Other processes cannot be signalled.
 - Credential files cannot be read, by any name or through a symlink: the list
   [below](#credentials), plus `.claude.json`, shell and database history,
@@ -55,9 +55,11 @@ sandboxed, with or without `file`. These still prompt:
   definition, a background `&`, a redirect to a file, a heredoc, a backtick or
   process substitution.
 - Python that mentions writing files, the network, subprocesses, `ctypes`,
-  `cffi`, `importlib`, `__import__`, `eval` or `exec`.
-- Either one when it names a credential file, because `git show HEAD:.env` reads
-  git objects, which path rules cannot see.
+  `cffi`, `psutil`, `importlib`, `__import__`, `eval` or `exec`.
+- Shell that runs `git` and names a credential file, or a `rev:path` holding a
+  variable, because `git show HEAD:.env` reads git objects, which path rules
+  cannot see. Other reads of a credential file run and are refused by the
+  sandbox.
 - Other languages, background runs and unknown fields.
 
 **Limits of the sandbox:**

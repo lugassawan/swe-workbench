@@ -31,10 +31,10 @@ def _denied(text: bytes) -> bool:
     )
 
 
-def _drain(child: subprocess.Popen) -> tuple[bytes, bool]:
-    """Forward stdout if it is piped, hold stderr, and say whether either reports a denial."""
-    errors = bytearray()
+def _drain(child: subprocess.Popen) -> bool:
+    """Forward the piped streams and say whether either reports a denial."""
     blocked = truncated = False
+    room = STDERR_LIMIT
     tails: dict[int, bytes] = {}
     with selectors.DefaultSelector() as selector:
         for pipe in (child.stdout, child.stderr):
@@ -50,16 +50,20 @@ def _drain(child: subprocess.Popen) -> tuple[bytes, bool]:
                 window = tails.get(key.fd, b"") + chunk
                 blocked = blocked or _denied(window)
                 tails[key.fd] = window[window.rfind(b"\n") + 1 :][-4096:]
+                # Written as it arrives: a call killed on timeout keeps what it had said.
                 if key.fileobj is child.stdout:
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.buffer.flush()
+                    target = sys.stdout.buffer
                 else:
-                    room = STDERR_LIMIT - len(errors)
-                    errors += chunk[:room]
+                    target = sys.stderr.buffer
                     truncated = truncated or len(chunk) > room
+                    chunk = chunk[:room]
+                    room -= len(chunk)
+                target.write(chunk)
+                target.flush()
     if truncated:
-        errors += b"\n[stderr truncated]\n"
-    return bytes(errors), blocked
+        sys.stderr.buffer.write(b"\n[stderr truncated]\n")
+        sys.stderr.flush()
+    return blocked
 
 
 def main(argv: list[str]) -> int:
@@ -75,10 +79,8 @@ def main(argv: list[str]) -> int:
         stdout=subprocess.PIPE if merged else None,
         stderr=subprocess.PIPE,
     )
-    errors, blocked = _drain(child)
+    blocked = _drain(child)
     status = child.wait()
-    sys.stderr.buffer.write(errors)
-    sys.stderr.flush()
     # context-mode drops stderr when the exit code is 0, so the notice goes to stdout.
     if blocked:
         print(NOTICE, flush=True)

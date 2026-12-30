@@ -2,7 +2,9 @@
 
 import importlib.util
 import os
+import select
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -171,7 +173,7 @@ def test_program_cannot_be_run(work, code):
     assert "status=126" in attempt(f"{code}; echo status=$?", work).stdout
 
 
-@pytest.mark.parametrize("name", ["node", "bun", "deno", "swift", "php", "luajit", "Python", "pypy3", "lldb", "julia"])
+@pytest.mark.parametrize("name", ["node", "bun", "deno", "swift", "php", "luajit", "Python", "pypy3", "lldb", "julia", "java", "jshell", "swift-frontend", "pwsh"])
 def test_interpreter_cannot_be_run_by_any_path(work, name):
     script = work / name
     script.write_text("#!/bin/sh\necho escaped\n")
@@ -195,6 +197,27 @@ def test_action_on_another_process_is_blocked(work, code):
 @pytest.mark.parametrize("code", ["touch made 2>&1; echo after", "touch made &>/dev/stdout; echo after"])
 def test_notice_when_stderr_is_merged_into_stdout(work, code):
     assert "# no-sandbox" in run(code, work).stdout
+
+
+@pytest.mark.parametrize("name", sorted(hook.READERS - {"[", "[[", ":", "break", "cd", "continue", "exit", "read", "set"}))
+def test_every_reader_can_run_in_the_sandbox(work, name):
+    # A reader that is a script for a denied interpreter would be approved and then fail.
+    result = attempt(f"{name} --version </dev/null >/dev/null 2>&1; echo status=$?", work)
+    assert "status=126" not in result.stdout
+
+
+def test_stderr_is_forwarded_before_the_code_ends(work):
+    process = subprocess.Popen(
+        [sys.executable, "-I", str(RUNNER), "shell", "echo early >&2; sleep 30"],
+        cwd=work, env=_CLEAN_ENV, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        assert select.select([process.stderr], [], [], 20)[0], "nothing arrived while the code was running"
+        assert os.read(process.stderr.fileno(), 100) == b"early\n"
+    finally:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        process.stderr.close()
 
 
 def test_text_in_a_file_is_not_taken_for_a_denial(work):

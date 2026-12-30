@@ -728,6 +728,11 @@ SANDBOXED_SHELL = [
     "printf '%s\\n' a | sort; awk '{print $1}' a | head",
     "find . -name '*.py' -o -name \"*.md\"",
     "grep -i x a | sed -n 1p",
+    "jq '.key' a.json",
+    "grep -n process.env README.md; grep -n credentials README.md",
+    "grep -n getline README.md; grep -rn 'system(' .",
+    "cat .env",
+    "awk -F, -v n=1 '{print $n}' a.csv",
 ]
 
 PROMPTED_SHELL = [
@@ -791,17 +796,20 @@ PROMPTED_SHELL = [
     "f () { ls; }; f",
     "sleep 9 & echo",
     "ls & ls",
-    "cat ~/.terraform.d/credentials.tfrc.json",
     'git show HEAD:.e""nv',
     "git show 'HEAD:.e'nv",
     "git show HEAD:.en\\v",
     "awk -f prog.awk a.txt",
-    "cat .env",
-    "cat \"$HOME/.ssh/id_rsa\"",
     "git show HEAD:.env",
     "git show HEAD:deploy/prod.ENV",
-    "cat '/home/u/Library/Application Support/usql/config.yaml'",
-    "cat ~/.config/gcloud/x",
+    "git show HEAD:.en\\\nv",
+    "x=nv; git show HEAD:.e$x",
+    "git log -p -- .env",
+    "x=1; cat a | git show HEAD:.env",
+    "awk -E prog.awk",
+    "awk --fil=prog.awk",
+    "echo ${x:-'}'}; java Hello.java # '",
+    "echo $((java Hello.java) )\necho '))' # '",
     "# no-sandbox\ncat a.py",
 ]
 
@@ -811,6 +819,8 @@ SANDBOXED_PYTHON = [
     "import ast; ast.literal_eval('1'); 'a'.replace('a', 'w')",
     "open('a', 'rb').read().split(b',')",
     "print(open(os.path.join('a', 'b')).read().count('w'))",
+    "print(item.key)",
+    "open('.env').read()",
 ]
 
 PROMPTED_PYTHON = [
@@ -830,12 +840,13 @@ PROMPTED_PYTHON = [
     "import urllib.request",
     "import socket",
     "import ctypes",
+    "import psutil",
+    "for p in psutil.process_iter(['pid', 'environ']): print(p.info)",
     "from cffi import FFI",
     "import importlib",
     "__import__('os')",
     "eval('1')",
     "exec (code)",
-    "open('.env').read()",
     "# no-sandbox\nprint(1)",
 ]
 
@@ -897,7 +908,7 @@ def test_python_still_prompts(code, sandbox):
         {"code": ""},
         {"code": "echo a\0b"},
         {"code": "ls", "file": ".env"},
-        {"code": "ls", "file": "/dev/disk0"},
+        {"code": "ls", "file": "/dev/zero"},
         {"code": "ls", "file": 3},
         {"code": "ls " + "a" * (64 * 1024)},
     ],
