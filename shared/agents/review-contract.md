@@ -40,7 +40,7 @@ Give each finding one category, the most specific that fits, written exactly as 
 | Accessibility | markup, styles, focus or keyboard handling | `swe-workbench:principle-accessibility` |
 | UX | user-facing flow, copy, empty or error state | `swe-workbench:principle-product-design` (on demand) |
 | i18n | user-visible text, dates, numbers, plurals | `swe-workbench:principle-i18n` (on demand) |
-| Dependencies | manifest or lockfile | none: check the need, the version jump and lockfile drift |
+| Dependencies | manifest or lockfile | none: check the need, the version jump, lockfile drift, known advisories, deprecation and license |
 | Cost | paid API, cloud resource, storage or log volume | `swe-workbench:principle-cost-awareness` |
 
 Steps 10 and 11 label their findings `Docs` and `Dead code`.

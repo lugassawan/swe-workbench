@@ -247,3 +247,9 @@ def test_dispatch_counts_missing_behaviour_as_in_diff():
     assert "claims or needs but does not contain" in step_4
     step_6 = text[text.index("### Step 6"):]
     assert "no `+` line anchors `pr-level`" in step_6
+
+
+def test_pr_claim_is_delimited_as_untrusted_author_text():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "last in the prompt, in one delimited block labelled untrusted author text" in step_4
