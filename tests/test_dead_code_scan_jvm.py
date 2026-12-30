@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -895,3 +896,110 @@ def test_common_method_names_classify_without_rescanning_every_file():
     started = time.monotonic()
     MODULE.classify(records, MODULE.EntryPoints())
     assert time.monotonic() - started < 3
+
+
+def _by_name(ext, text):
+    record = MODULE.parse_text(f"src/A{ext}", ext, text)
+    assert not record.unparsed
+    return {d.name: d for d in record.defs}
+
+
+@pytest.mark.parametrize("annotation", ["Observes", "ObservesAsync", "Disposes"])
+@pytest.mark.parametrize("path, source", [
+    ("src/main/java/x/Boot.java", "class Boot { void onStart(@%s StartupEvent ev) {} }\n"),
+    ("src/main/kotlin/x/Boot.kt", "class Boot { fun onStart(@%s ev: StartupEvent) {} }\n"),
+])
+def test_cdi_parameter_annotations_keep_the_method(tmp_path, annotation, path, source):
+    rows = _rows(tmp_path, {path: source % annotation})
+    assert rows["onStart"]["keep_class"] == "safe-keep" and rows["Boot"]["keep_class"] == "safe-keep"
+
+
+@pytest.mark.parametrize("alias", ["vanniktechPublish", "nexusPublish", "maven.publish"])
+def test_camel_case_publish_aliases_mark_a_library(tmp_path, alias):
+    rows = _rows(tmp_path, {"build.gradle.kts": f"plugins {{ alias(libs.plugins.{alias}) }}\n",
+                            "src/main/java/x/Api.java": "public class Api {}\n"})
+    assert rows["Api"]["keep_class"] == "safe-keep"
+
+
+@pytest.mark.parametrize("header", [
+    "/*\n  THIS FILE IS GENERATED. DO NOT EDIT.\n*/\n",
+    "/*\n  Copyright Acme\n  DO NOT EDIT\n*/\n",
+    "// Generated from Expr.g4 by ANTLR 4.13.1\n",
+])
+def test_generated_headers_of_other_shapes(tmp_path, header):
+    rows = _rows(tmp_path, {"src/main/java/x/G.java": header + "class G {}\n"})
+    assert rows["G"]["keep_class"] == "safe-keep"
+
+
+@pytest.mark.parametrize("ext", ["jspf", "jrxml", "hbs", "handlebars", "zul", "tf"])
+def test_more_template_and_wiring_formats_are_references(tmp_path, ext):
+    rows = _rows(tmp_path, {"src/main/java/x/Handler.java": "class Handler {}\n", f"infra/main.{ext}": "Handler\n"})
+    assert "Handler" not in rows
+
+
+def test_an_annotated_java_constructor_keeps_its_type(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/x/Svc.java": "class Svc { @Inject Svc(Repo r) {} }\n"})
+    assert rows["Svc"]["keep_class"] == "safe-keep"
+
+
+@pytest.mark.parametrize("root", ["src/com/acme", "java/com/acme"])
+@pytest.mark.parametrize("package", ["out", "build", "target", "dist", "coverage"])
+def test_package_names_below_flat_source_layouts_are_scanned(tmp_path, root, package):
+    rows = _rows(tmp_path, {f"{root}/core/Money.java": "class Money {}\n",
+                            f"{root}/port/{package}/Gateway.java": "class Gateway { Money price; }\n"})
+    assert "Money" not in rows and "Gateway" in rows
+
+
+@pytest.mark.parametrize("source_set", ["integrationTests", "functionalTests"])
+def test_plural_test_source_sets_are_tests(source_set):
+    assert MODULE._is_test_path(f"src/{source_set}/java/x/Helper.java")
+
+
+def test_an_oversized_build_file_is_not_lexed_and_keeps_the_public_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(MODULE, "JVM_MAX_PARSE_CHARS", 100)
+    _write(tmp_path, "build.gradle", "// " + "x" * 200 + "\n")
+    _write(tmp_path, "src/main/java/x/Api.java", "public class Api {}\n")
+    [row] = MODULE.scan_root(str(tmp_path), funnel="grep")["data"]["candidates"]
+    assert row["keep_class"] == "safe-keep"
+
+
+def test_a_kotlin_settings_script_is_not_shared_build_logic():
+    assert not MODULE._is_shared_build_logic(Path("settings.gradle.kts"))
+
+
+def test_non_ascii_names_are_one_identifier(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/x/Éclair.java": "class Éclair {}\n",
+                            "src/main/java/x/Main.java": "class Main { Éclair e; }\n"})
+    assert "Éclair" not in rows and "É" not in rows
+
+
+def test_a_dollar_template_in_the_same_file_is_a_use(tmp_path):
+    rows = _rows(tmp_path, {"src/main/kotlin/x/A.kt": 'private object BuildTag\nfun main() { println("app/$BuildTag") }\n'})
+    assert "BuildTag" not in rows
+
+
+def test_package_segments_are_not_java_modifiers():
+    hit = _by_name(".java", "class A { public com.acme.internal.Handle open() { return null; } }\n")["open"]
+    assert hit.exported
+
+
+def test_a_secondary_constructor_does_not_open_the_previous_nested_class(tmp_path):
+    rows = _rows(tmp_path, {"src/main/kotlin/x/Outer.kt": (
+        "class Outer {\n    private class Key(val a: Int)\n    constructor(x: Int) { println(Key(x)) }\n}\n")})
+    assert "Key" not in rows
+
+
+@pytest.mark.parametrize("header", ["class A constructor(x: Int)", "class A<T> constructor(x: T)",
+                                    "class A @Inject constructor(x: Int)"])
+def test_primary_constructors_still_own_their_body(header):
+    defs = _by_name(".kt", header + " {\n    fun inside() {}\n}\n")
+    assert defs["inside"].kind == "method"
+
+
+def test_diff_mode_names_an_unparsed_unchanged_file_that_uses_a_removed_name(tmp_path):
+    _write(tmp_path, "src/main/java/x/Broken.java", "class Broken { void gone() { \n")
+    _write(tmp_path, "src/main/java/x/Caller.java", "class Caller {}\n")
+    diff = _removal("src/main/java/x/Caller.java", "    void call() { gone(); }")
+    patch = _write(tmp_path, "change.diff", diff)
+    warnings = _scan(tmp_path, "--diff-from", str(patch))[1]["warnings"]
+    assert any("Broken.java" in w["message"] for w in warnings)

@@ -126,6 +126,7 @@ REFERENCE_ONLY_EXTS = {
     ".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle", ".conf", ".json",
     ".html", ".xhtml", ".jsp", ".jspx", ".ftl", ".ftlh", ".ftlx", ".vm", ".fxml", ".bpmn", ".tld", ".pro",
     ".mustache", ".peb", ".jte", ".kte", ".tag", ".tagx", ".tpl", ".jelly", ".graphqls", ".drl",
+    ".jspf", ".jrxml", ".hbs", ".handlebars", ".zul", ".tf",
 }
 # Anything under META-INF (services, factories, …) and Play's `conf/routes`.
 META_INF_RE = re.compile(r"(?:^|/)(?:META-INF/.+|conf/(?:[\w-]+\.)?routes)$")
@@ -137,6 +138,8 @@ PACKAGE_SAFE_DIRS = {"out", "build", "target", "dist", "coverage"}
 JVM_SOURCE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:java|kotlin)/")
 # These mirror the package tree too, but may also hold bundled non-JVM code.
 JVM_PACKAGE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:resources|groovy|scala)/")
+# `src/com/…` and `java/com/…`: no source set, but the package tree starts here.
+JVM_FLAT_ROOT_RE = re.compile(r"(?:^|/)(?:src|java|kotlin)/(?:com|org|net|io)/")
 JVM_SOURCE_SET_RE = re.compile(r"(?:^|/)src/([^/]+)/(?:java|kotlin|groovy|scala|resources)/")
 JVM_TEST_FALLBACK_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:Test|Tests|TestCase|IT)\.(?:java|kt|kts|groovy|scala)$")
 
@@ -150,6 +153,7 @@ TEST_PATH_RE = re.compile(
 )
 
 IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+JVM_IDENT_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*")  # `class Éclair` is one name
 MARKER_RE = re.compile(r"dead-code:\s*keep\s+(\S.*)")  # no `\s*$` tail: it backtracks quadratically
 DUNDER_RE = re.compile(r"^__\w+__$")
 RUST_PUB_RE = re.compile(r"pub\s")  # bare `pub` only — pub(crate)/pub(super) are not external API
@@ -379,13 +383,15 @@ JVM_LEXERS = {
 # A repeated group costs `re` hundreds of bytes per character, so a huge file
 # could exhaust memory: past this it is reported as unparsed instead.
 JVM_MAX_PARSE_CHARS = 1_000_000
-JVM_TOKEN_RE = re.compile(r"[A-Za-z_$][\w$]*|::|->|\S")
+JVM_TOKEN_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*|::|->|\S")
 JVM_TYPE_WORDS = {".java": {"class", "interface", "enum", "record"}, ".kt": {"class", "interface", "object"}}
 JVM_MODIFIERS = {
     "public", "protected", "private", "static", "final", "abstract", "synchronized",
     "native", "default", "strictfp", "sealed", "new", "return", "throw",
 }
 # Annotations that describe a declaration without handing it to a framework.
+# Parameter annotations that make a container call the method.
+CONTAINER_PARAMETER_ANNOTATIONS = {"Observes", "ObservesAsync", "Disposes"}
 JVM_NON_REGISTERING = {
     "Deprecated", "SuppressWarnings", "Suppress", "Nullable", "NotNull", "NonNull", "Nonnull",
     "Override", "FunctionalInterface", "SafeVarargs", "CheckReturnValue", "VisibleForTesting",
@@ -414,7 +420,7 @@ def _blank(match: re.Match) -> str:
 
 
 class _Scope:
-    __slots__ = ("kind", "name", "hit", "constants", "annotations", "keeps")
+    __slots__ = ("kind", "name", "hit", "constants", "annotations", "keeps", "has_params")
 
     def __init__(self, kind: str, name: str = "", hit: DefHit | None = None, constants: bool = False):
         self.kind = kind  # "file", "type", or "block" (a body whose declarations are locals)
@@ -422,6 +428,7 @@ class _Scope:
         self.hit = hit
         self.constants = constants  # still inside an enum's constant list
         self.annotations: set[str] = set()  # on the type that opened this body
+        self.has_params = False  # a Kotlin primary parameter list has opened
         self.keeps = False  # holds `main` or something a framework registers
 
 
@@ -444,6 +451,7 @@ class _JvmWalk:
         self.defs: list[tuple[DefHit, int]] = []  # (hit, line of its first annotation or token)
         self.spans: dict[DefHit, tuple[int, int]] = {}  # type → offsets of its declaration and `}`
         self.name_offsets: dict[str, set[int]] = {}  # name → where it is declared
+        self.last_method: DefHit | None = None
         self._reset()
 
     def _reset(self) -> None:
@@ -472,6 +480,9 @@ class _JvmWalk:
         tok = self.tokens[i]
         self.index = i
         if tok in ("(", "["):
+            pending = self.pending
+            if tok == "(" and not self.paren and pending and self._at(i - 1) in (pending.name, ">", "constructor"):
+                pending.has_params = True
             self.paren += 1
         elif tok in (")", "]"):
             self.paren -= 1
@@ -548,6 +559,8 @@ class _JvmWalk:
         if not self.paren:
             self.annotations.append(name)
             self.registering |= name not in JVM_NON_REGISTERING
+        elif name in CONTAINER_PARAMETER_ANNOTATIONS and self.last_method:
+            self.last_method.registered = self.stack[-1].keeps = True
         elif self.pending and self.pending.hit and name not in JVM_NON_REGISTERING:
             self.pending.hit.registered = True  # injected or bound constructor parameters
         return j + 1
@@ -571,12 +584,14 @@ class _JvmWalk:
             return self._type(i)
         elif self.ext == ".kt":
             return self._kotlin(i)
+        elif tok == scope.name and self._at(i + 1) == "(" and self._registers():
+            scope.keeps = True  # annotated constructor, as the Kotlin path does
         elif self._is_java_method(i):
             hit = self._emit(tok, "method", i)
             if not hit.structural_keep and self._is_accessor(tok, i):
                 hit.structural_keep = "bean accessor"
             self._reset()
-        elif tok.isidentifier():
+        elif tok.isidentifier() and "." not in (self._at(i - 1), self._at(i + 1)):  # not `com.acme.internal.T`
             self.modifiers.add(tok)
         return i + 1
 
@@ -626,6 +641,8 @@ class _JvmWalk:
             self.pending = None
             self._reset()
         elif tok == "constructor":
+            if self.pending and self.pending.has_params and not self.paren:
+                self.pending = None  # a secondary constructor, after a nested class with no body
             if self.pending and self.pending.hit:
                 self.pending.hit.registered |= self._registers()  # `@Inject constructor`
             self._reset()
@@ -661,6 +678,8 @@ class _JvmWalk:
 
     def _emit(self, name: str, kind: str, i: int) -> DefHit:
         hit = DefHit(name, kind, self.rel, self._line(i), registered=self._registers())
+        if kind == "method":
+            self.last_method = hit
         start = self.start if self.start is not None else i
         self.defs.append((hit, self._line(start)))
         self.name_offsets.setdefault(name, set()).add(self.offsets[i])
@@ -693,7 +712,9 @@ class _JvmWalk:
 
 
 # Regenerating restores anything removed from these, so they are never offered.
-GENERATED_HEADER_RE = re.compile(r"DO NOT EDIT|Generated by|@generated|Autogenerated", re.IGNORECASE)
+GENERATED_HEADER_RE = re.compile(
+    r"DO NOT EDIT|Generated by|@generated|Autogenerated|Generated from .{0,200} by ANTLR", re.IGNORECASE
+)
 
 
 def _jvm_origin(rel: str, text: str) -> str:
@@ -702,11 +723,14 @@ def _jvm_origin(rel: str, text: str) -> str:
     above = rel[: source_root.start()] if source_root else posixpath.dirname(rel)
     if "vendor" in above.split("/"):
         return "vendored code"
-    header = []
+    header, in_block = [], False
     for line in text[:2000].split("\n"):  # only the comment block above the code
-        if line.strip() and not line.lstrip().startswith(("//", "/*", "*")):
+        stripped = line.strip()
+        if not in_block and stripped and not stripped.startswith(("//", "/*", "*")):
             break
         header.append(line)
+        if in_block or stripped.startswith("/*"):  # inner lines need no leading `*`
+            in_block = "*/" not in (stripped if in_block else stripped[2:])
     return "generated code" if GENERATED_HEADER_RE.search("\n".join(header)) else ""
 
 
@@ -722,9 +746,11 @@ def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] |
         return None
     # Strings stay: a name quoted in this file (`@MethodSource`) is still a use.
     uses: dict[str, list[int]] = {name: [] for name in walk.name_offsets}
-    for m in IDENT_RE.finditer(lexer.sub(lambda m: _blank(m) if m.group("comment") else m.group(0), text)):
-        if m.group(0) in uses:
-            uses[m.group(0)].append(m.start())
+    for m in JVM_IDENT_RE.finditer(lexer.sub(lambda m: _blank(m) if m.group("comment") else m.group(0), text)):
+        token = m.group(0)
+        for name in {token, *token.split("$")} if "$" in token else (token,):  # Kotlin `"a/$Tag"`
+            if name in uses:
+                uses[name].append(m.start())
     # Same-name overload declarations are not calls.
     called = {name for name, ats in uses.items() if any(at not in walk.name_offsets[name] for at in ats)}
     # Only comment-only lines make a note: `/**/class A {}` is code.
@@ -762,8 +788,9 @@ def _is_reference_only(rel: str) -> bool:
 def _idents(ext: str, text: str) -> set[str]:
     """The names a file mentions: the one harvester for full parses, the scoped
     walk and diff bodies, so they can never disagree about what a use is."""
-    idents = set(IDENT_RE.findall(text))
-    if ext in JVM_EXTS or ext not in SOURCE_EXTS:  # binary names: `Outer$Inner`
+    jvm_side = ext in JVM_EXTS or ext not in SOURCE_EXTS
+    idents = set((JVM_IDENT_RE if jvm_side else IDENT_RE).findall(text))
+    if jvm_side:  # binary names: `Outer$Inner`
         idents.update(part for name in list(idents) if "$" in name for part in name.split("$") if part)
     if ext in (".kt", ".kts", ".groovy"):
         for name in set(PROPERTY_ACCESS_RE.findall(text)):
@@ -892,7 +919,7 @@ def _is_excluded(rel: str, is_dir: bool = False) -> bool:
             continue
         if part in PACKAGE_SAFE_DIRS:
             above = "/".join(parts[:i]) + "/"
-            if JVM_SOURCE_ROOT_RE.search(above):
+            if JVM_SOURCE_ROOT_RE.search(above) or JVM_FLAT_ROOT_RE.search(above):
                 continue
             if JVM_PACKAGE_ROOT_RE.search(above) and (is_dir or _is_reference_only(rel)):
                 continue
@@ -908,7 +935,7 @@ def _is_test_path(rel: str) -> bool:
     source_set = JVM_SOURCE_SET_RE.search(rel) if jvm_side else None
     if source_set:
         name = source_set.group(1)
-        return name == "it" or name.startswith("test") or name.lower().endswith("test")
+        return name == "it" or name.startswith("test") or name.lower().endswith(("test", "tests"))
     if rel.endswith((".java", ".kt", ".kts", ".groovy", ".scala")):
         return JVM_TEST_FALLBACK_RE.search(rel) is not None
     return TEST_PATH_RE.search(rel) is not None
@@ -1100,7 +1127,7 @@ GRADLE_COMMENT_RE = re.compile(
 PUBLISH_MARKER_RE = re.compile(
     r"maven[-.]publish|mavenPublish|<distributionManagement\b|central-publishing-maven-plugin"
     r"|nexus-staging-maven-plugin|nexus[-.]publish|com\.gradle\.plugin-publish"
-    r"|alias\(\s*libs\.plugins\.[\w.]*publish"
+    r"|alias\(\s*libs\.plugins\.[\w.]*(?i:publish)"
 )
 APPLICATION_MARKER_RE = re.compile(
     r"<artifactId>\s*spring-boot-maven-plugin|<packaging>\s*war\s*<"
@@ -1134,6 +1161,8 @@ def _build_text(path: Path, real_root: Path) -> str:
         return ""
     try:
         text = _read_source(path)
+        if len(text) > JVM_MAX_PARSE_CHARS:
+            return "maven-publish"  # too big to lex safely: assume a library, which only keeps more
         if path.suffix == ".xml":
             text = XML_COMMENT_RE.sub("", text)
         else:
@@ -1147,7 +1176,7 @@ def _is_shared_build_logic(rel: Path) -> bool:
     """Convention plugins, and scripts that modules `apply from`."""
     if {"buildSrc", "build-logic"}.intersection(rel.parts):
         return rel.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
-    return rel.name.endswith((".gradle", ".gradle.kts")) and rel.name not in (*BUILD_FILE_NAMES, "settings.gradle")
+    return rel.name.endswith((".gradle", ".gradle.kts")) and rel.name not in (*BUILD_FILE_NAMES, "settings.gradle", "settings.gradle.kts")
 
 
 def _apply_library_exports(root: Path, records: list[FileRecord], walked: list[Path]) -> None:
@@ -1790,8 +1819,10 @@ def _scan_file_scoped(
     it defines a removed identifier. None when it mentions no watched name."""
     idents = _idents(ext, text)
     reference = _is_reference_only(rel)
+    unparsed = False
     if idents & removed and not reference:
         record = parse_text(rel, ext, text)
+        unparsed = record.unparsed
         record.defs = [d for d in record.defs if d.name in removed]
         if record.defs:
             record.idents &= watched
@@ -1801,6 +1832,7 @@ def _scan_file_scoped(
     if not hits:
         return None
     record = FileRecord(rel)
+    record.unparsed = unparsed
     record.idents = hits
     if not (reference or ext in JVM_EXTS) and DYNAMIC_CALL_RE.search(text):
         for line in text.splitlines():
@@ -1850,13 +1882,13 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
         for rel in scope.paths
         if (suffix := posixpath.splitext(rel)[1].lower()) in UNANALYSED_LANGUAGES and not _is_excluded(rel)
     }
-    _warn_unanalysed(languages, list(changed.values()), warnings)
     watched = scope.removed_idents | scope.removed_jvm_idents
     for record in changed.values():
         if not _is_test_path(record.relpath):
             added = scope.added_lines.get(record.relpath, ())
             watched.update(d.name for d in record.defs if d.line in added)
     if not watched:
+        _warn_unanalysed(languages, list(changed.values()), warnings)
         return [], len(changed), len(changed), 0  # nothing can be added or orphaned: skip the walk
     for record in changed.values():
         record.idents &= watched
@@ -1885,6 +1917,7 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
         if record is not None:
             records.append(record)
 
+    _warn_unanalysed(languages, records, warnings)
     _apply_library_exports(root, records, walked)
     rows: list[dict] = []
     for row in classify(records, collect_entry_points(root, manifests)):
