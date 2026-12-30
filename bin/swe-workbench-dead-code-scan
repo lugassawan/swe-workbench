@@ -88,6 +88,7 @@ DEFAULT_MAX_JVM_FILES = 50000
 # longer grows with the file count and the cap can sit far higher.
 DEFAULT_MAX_SCOPED_FILES = 50000
 MAX_LSP_VERIFIES = 50
+JDTLS_READY_SECONDS = 600  # matches `swe-workbench-lsp jvm-refs --ready-timeout`
 MARKER_NOTE_MAX = 300
 MAX_DECORATOR_SPAN = 30  # lines walked upward to find a multi-line decorator's opener
 
@@ -1583,6 +1584,58 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
     return rows, resolved > 0
 
 
+def _jdtls_install_hint() -> str:
+    if sys.platform == "darwin" or shutil.which("brew"):
+        return "brew install jdtls"
+    return "unpack a release from https://download.eclipse.org/jdtls/snapshots/ and put its bin/jdtls on PATH"
+
+
+def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict], bool]:
+    """Ask one jdtls session about every Java candidate. It can only clear a row
+    or mark it test-only, so whenever it cannot answer the text results stand:
+    nothing here sets `partial`. Returns (rows, ran_ok)."""
+    targets = [r for r in rows if r["keep_class"] == "candidate" and r["path"].endswith(".java")]
+    if not targets:
+        return rows, False
+    anchors = [{"path": r["path"], "line": r["line"], "symbol": r["symbol"]} for r in targets]
+    try:
+        proc = subprocess.run(
+            [_lsp_bin(), "jvm-refs", "--root", str(root)], input=json.dumps(anchors),
+            capture_output=True, text=True, timeout=JDTLS_READY_SECONDS + 60 + len(anchors),
+        )
+        if proc.returncode == 3:
+            warnings.append(_warning(
+                "jdtls-missing", f"jdtls is not installed, so Java rows are text-only. Install: {_jdtls_install_hint()}"
+            ))
+            return rows, False
+        if proc.returncode:
+            raise ValueError(f"exited {proc.returncode}: {proc.stderr.strip()[:300]}")
+        results = json.loads(proc.stdout)["results"]
+        if len(results) != len(targets):
+            raise ValueError("answered a different number of anchors")
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+        warnings.append(_warning("jdtls-skipped", f"jdtls verification did not run; text results stand ({exc})"))
+        return rows, False
+    cleared, unverified = [], 0
+    for row, result in zip(targets, results):
+        if not result["verified"]:
+            unverified += 1
+            continue
+        callers = result["callers"]
+        if any(not _is_test_path(f) for f in callers):
+            cleared.append(row)
+        elif callers:
+            row["test_only"] = True
+            known = {r["path"] for r in row["references"]}
+            row["references"] += [{"path": f, "reason": "test"} for f in sorted(callers) if f not in known]
+    if unverified:
+        warnings.append(_warning(
+            "jdtls-unimported",
+            f"{unverified} Java candidate(s) are outside the projects jdtls imported; they are text-only",
+        ))
+    return [r for r in rows if r not in cleared], unverified < len(targets)
+
+
 # ── Diff scope (--diff-from) ────────────────────────────────────────────────
 
 
@@ -1885,7 +1938,7 @@ def _parse_all(root: Path, files: list[Path]) -> list[FileRecord]:
     return records
 
 
-def scan_root(root: str, funnel: str = "auto", max_files: int | None = None) -> dict:
+def scan_root(root: str, funnel: str = "auto", max_files: int | None = None, verify_jvm: bool = False) -> dict:
     rootp = Path(root).resolve()
     warnings: list[dict] = []
     languages: set[str] = set()
@@ -1906,6 +1959,10 @@ def scan_root(root: str, funnel: str = "auto", max_files: int | None = None) -> 
         rows, lsp_ran = lsp_verify(rootp, rows, warnings)
         if lsp_ran:
             parts.append("lsp")
+    if verify_jvm:
+        rows, jdtls_ran = jvm_verify(rootp, rows, warnings)
+        if jdtls_ran:
+            parts.append("jdtls")
     parts.append("grep")
     return _envelope(rootp, "+".join(parts), len(records), rows, warnings)
 
@@ -1935,6 +1992,11 @@ def main(argv=None) -> int:
              f"{DEFAULT_MAX_SCOPED_FILES} with --diff-from)",
     )
     parser.add_argument(
+        "--jvm-verify", action="store_true",
+        help="recheck Java candidates with jdtls (--funnel auto or lsp). Importing a project runs "
+             "its build scripts, so pass this only for your own code",
+    )
+    parser.add_argument(
         "--diff-from", metavar="PATH", default=None,
         help="unified diff text (a file path, or - for stdin) that scopes the scan: only rows whose "
              "definition sits on a + line, or whose name appears on a deleted non-test line, are "
@@ -1945,6 +2007,9 @@ def main(argv=None) -> int:
     root = Path(args.root)
     if not root.is_dir():
         print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 1
+    if args.jvm_verify and args.funnel not in ("auto", "lsp"):
+        print("error: --jvm-verify requires --funnel auto or lsp", file=sys.stderr)
         return 1
     if args.diff_from is not None:
         if args.funnel != "grep":
@@ -1961,7 +2026,7 @@ def main(argv=None) -> int:
             return 1
         envelope = scan_diff(str(root), scope, max_files=DEFAULT_MAX_SCOPED_FILES if args.max_files is None else args.max_files)
     else:
-        envelope = scan_root(str(root), funnel=args.funnel, max_files=args.max_files)
+        envelope = scan_root(str(root), funnel=args.funnel, max_files=args.max_files, verify_jvm=args.jvm_verify)
     json.dump(envelope, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0
