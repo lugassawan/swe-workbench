@@ -2,7 +2,7 @@
 name: contributor-auditor
 description: Contributor-trust triage specialist — depth-first review of an external PR for author signal, especially from first-time contributors. Advisory only — never posts to the PR.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Bash, Skill
 skills:
   - swe-workbench:principle-security
