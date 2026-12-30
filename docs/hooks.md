@@ -52,11 +52,11 @@ sandboxed, with or without `file`. These still prompt:
   writes or uses the network, `sed -i`, `find -exec` or `-delete`, `sort -o`,
   `git grep -O`, `--ext-diff`, `--textconv`, `rg --pre`, awk's `system(`,
   `getline` or output pipe, setting `PATH`, `GIT_*` or a pager (also through
-  `for`, `read`, `printf -v` or `${NAME:=…}`), a function
+  `HOME`, `XDG_CONFIG_HOME`, `for`, `read`, `printf -v` or `${NAME:=…}`), a function
   definition, a background `&`, a redirect to a file, a heredoc, a backtick or
   process substitution.
 - Python that mentions writing files, the network, subprocesses, `ctypes`,
-  `cffi`, `psutil`, `importlib`, `__import__`, `eval` or `exec`.
+  `cffi`, `psutil`, `importlib`, `runpy`, `sys.path`, `__import__`, `eval` or `exec`.
 - Shell that runs `git` and names a credential file, or a `rev:path` holding a
   variable, because `git show HEAD:.env` reads git objects, which path rules
   cannot see. Other reads of a credential file run and are refused by the
@@ -72,6 +72,14 @@ sandboxed, with or without `file`. These still prompt:
   enable this if you might run it on content that tries to make the model do so.
 - Any non-credential file you can read may be printed into the conversation,
   including by a recursive search.
+- Only programs under system folders, Homebrew, Nix, the Python running the
+  hook, and `~/.local/bin`, `~/.cargo/bin`, mise, asdf and pyenv installs can
+  run. A program or script in the work tree cannot, and one installed elsewhere
+  raises the notice. `sh script.sh` still reads and runs a script.
+- The text match is not a shell parser and misses some commands, for example
+  one hidden in a variable that `$((x))` evaluates. The sandbox rules above
+  still apply to it.
+- A bare repository inside the work tree is ignored (`safe.bareRepository`).
 - `.env.example`, `.env.sample` and `.env.template` are readable.
 - git cannot open a tracked file that a credential rule protects, such as a
   `*.pem` fixture, so `git status` and `git diff` can report it as modified when

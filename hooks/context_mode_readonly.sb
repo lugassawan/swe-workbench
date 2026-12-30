@@ -3,7 +3,17 @@
 (version 1)
 (deny default)
 
-(allow process-exec* process-fork)
+(allow process-fork)
+; Only installed programs run, never one from the work tree, however the code spells it.
+(allow process-exec*
+    (subpath "/bin") (subpath "/sbin") (subpath "/usr") (subpath "/System")
+    (subpath "/Library") (subpath "/Applications") (subpath "/opt/homebrew") (subpath "/nix/store")
+    (subpath (param "RUNTIME"))
+    (subpath (string-append (param "HOME") "/.local/bin"))
+    (subpath (string-append (param "HOME") "/.local/share/mise/installs"))
+    (subpath (string-append (param "HOME") "/.cargo/bin"))
+    (subpath (string-append (param "HOME") "/.asdf/installs"))
+    (subpath (string-append (param "HOME") "/.pyenv/versions")))
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
 

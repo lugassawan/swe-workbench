@@ -70,10 +70,18 @@ def main(argv: list[str]) -> int:
     mode, code = argv
     command = {"shell": ["/bin/sh", "-c"], "python": [sys.executable, "-I", "-B", "-c"]}[mode]
     env = {k: v for k, v in os.environ.items() if k in KEEP or k.startswith("LC_")}
+    # A bare repository committed to the tree has a config that can name a program.
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository", GIT_CONFIG_VALUE_0="explicit")
+    params = {
+        "MODE": mode,
+        "HOME": os.path.realpath(os.environ.get("HOME") or "/var/empty"),
+        "RUNTIME": os.path.realpath(sys.base_prefix),
+    }
+    defines = [part for name, value in params.items() for part in ("-D", f"{name}={value}")]
     # stdout is inherited, so it streams, unless the code sends errors into it.
     merged = mode == "shell" and re.search(r"2>&1|&>", code)
     child = subprocess.Popen(
-        ["/usr/bin/sandbox-exec", "-D", f"MODE={mode}", "-f", PROFILE, *command, code],
+        ["/usr/bin/sandbox-exec", *defines, "-f", PROFILE, *command, code],
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE if merged else None,

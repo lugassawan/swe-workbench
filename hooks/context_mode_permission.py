@@ -597,29 +597,21 @@ GIT_LISTINGS = {
     "remote": {"-v", "--verbose"},
 }
 # Variables that make a later command run a program.
-RISKY_NAME = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)"
+RISKY_NAME = r"(GIT_\w*|\w*PAGER|PATH|HOME|XDG_CONFIG_HOME|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)"
 RISKY_ASSIGNMENT = RISKY_NAME + "="
-# The same names assigned without "NAME=": for, read, printf -v, ${NAME:=x} and $((NAME=1)).
-RISKY_BINDING = (
-    rf"\bfor\s+{RISKY_NAME}\b"
-    rf"|\bread\b[^\n;|&<>)]*(?<![$\w{{/.-]){RISKY_NAME}(?![\w/.-])"
-    rf"|\bprintf\s+-v\s*{RISKY_NAME}\b"
-    rf"|\$\{{{RISKY_NAME}:?="
-    rf"|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
-)
-# system(), getline, or a print piped to a string or a variable. The second pipe form
-# steps over strings, so a ";" or "{" inside one cannot hide the pipe.
-AWK_RUNS = (
-    r"\bsystem\s*\(|\bgetline\b"
-    r"""|\bprintf?\b[^\n;{}'|]*\|&?(?!\|)\s*["$(\w]"""
-    r"""|\bprintf?\b(?:"(?:\\.|[^"\\\n])*"|[^\n;{}'|"])*\|&?(?!\|)\s*["$(\w]"""
-)
+# The same names assigned by ${NAME:=x} or $((NAME=1)). for, read and printf are checked word by word.
+RISKY_BINDING = rf"\$\{{{RISKY_NAME}:?=|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
+# A command name, not part of a file name such as ".git".
+GIT_WORD = r"(?<![\w.-])git(?![\w./-])"
+AWK_WORD = r"(?<![\w.-])awk(?![\w./-])"
+AWK_STRING = r'"(?:\\.|[^"\\\n])*"'
 # Arguments that write, or run another program.
 RISKY_ARGUMENTS = {
     # Only -F and -v: other options can load a program the awk check below cannot see.
     "awk": r"-(?![Fv]|-?$).*",
     "find": r"-(delete|exec|execdir|ok|okdir|fls|fprint.*)",
-    "git": r"-[A-Za-z]*O.*|--open-files-in-pager.*|--ext-diff|--textconv",
+    # git accepts an abbreviated long option.
+    "git": r"-[A-Za-z]*O.*|--op[a-z-]*(=.*)?|--ext(-d[a-z]*)?(=.*)?|--textc[a-z]*",
     "rg": r"--(pre|hostname-bin)(=.*)?",
     "sed": r"-[A-Za-z]*i.*|--in-place.*",
     "sort": r"-[A-Za-z]*o.*|--output.*",
@@ -627,8 +619,10 @@ RISKY_ARGUMENTS = {
 # Obvious writes, network and subprocesses, and the ways to make a raw system call:
 # the sandbox cannot stop one of those from reading another process's environment.
 PYTHON_PROMPTS = re.compile(
-    r"""subprocess|socket|urllib|requests|httpx|http\.client|ftplib|smtplib|multiprocessing
-    |webbrowser|ctypes|cffi|psutil|importlib|__import__|\b(?:eval|exec)\s*\(|\bpty\b|\bfrom\s+os\s+import\b
+    r"""(?<!\w)_?(?:subprocess|posixsubprocess|create_subprocess_\w+|socket|socketserver|urllib3?|requests|httpx
+        |http\.client|ftplib|smtplib|multiprocessing|webbrowser|ctypes|cffi|psutil|importlib|runpy|__import__)(?!\w)
+    |\bsys\s*\.\s*path\b|\b(?:eval|exec)\s*\(|\bpty\b
+    |\bfrom\s+os\s+import\b(?![ \t]+path[ \t]*(?:$|[;\n\#]))
     |\bimport\s+os\s+as\b
     |\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*|remove\w*|unlink|rmdir
         |rename\w*|replace|makedirs|mkdir|chmod|chown|symlink|link|truncate|kill\w*|putenv)\b
@@ -653,7 +647,7 @@ def _plain(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_=./-]", "_", text)
 
 
-def _skeletons(code: str) -> list[str] | None:
+def _skeletons(code: str, comments: list[tuple[int, int]] | None = None) -> list[str] | None:
     """The code and each $( ) in it, with quotes removed and quoted punctuation replaced by "_".
 
     This finds command names to route on. It is not a shell parser, and does not
@@ -699,9 +693,12 @@ def _skeletons(code: str) -> list[str] | None:
             out.append(_plain(code[i + 1 : end]))
             i = end
         # After an escaped space, "#" is part of a word.
-        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|()") and code[i - 2 : i - 1] != "\\":
+        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|(") and code[i - 2 : i - 1] != "\\":
             end = code.find("\n", i)
-            i = len(code) if end < 0 else end
+            end = len(code) if end < 0 else end
+            if comments is not None:
+                comments.append((i, end))
+            i = end
             continue
         elif code.startswith(("<(", ">("), i):
             return None
@@ -742,6 +739,8 @@ def _routes_shell(code: str) -> bool:
     if skeletons is None:
         return False
     for text in skeletons:
+        # "for x do cmd" has no list, so cmd is in the same segment as the header.
+        text = re.sub(r"\bfor[ \t]+\w+[ \t]+do\b", "do", text)
         # Duplicating a descriptor and discarding output write no file.
         text = re.sub(r"[0-9]*>&[0-9]|(?:[0-9]+|&)?>{1,2}[ \t]*/dev/null(?![^ \t\n;&|<>])", " ", text)
         # A lone "&" starts a background job.
@@ -753,7 +752,7 @@ def _routes_shell(code: str) -> bool:
                 if re.match(RISKY_ASSIGNMENT, words[0]):
                     return False
                 words = words[1:]
-            if not words or words[0] == "for":
+            if not words or (words[0] == "for" and words[2:3] in ([], ["in"])):
                 continue
             directory, _, name = words[0].rpartition("/")
             if (directory and directory not in ("/bin", "/usr/bin")) or (name or "[") not in READERS:
@@ -772,11 +771,67 @@ def _plain_text(code: str) -> str:
     return re.sub(r"""\\(\n)|\\(.)|['"]""", lambda match: match[2] or "", code)
 
 
+def _commands(code: str) -> tuple[str, list[str]] | None:
+    """The code without comments and its words as the shell would unquote them, or None to prompt."""
+    comments: list[tuple[int, int]] = []
+    if _skeletons(code, comments) is None:
+        return None
+    for start, end in reversed(comments):
+        code = code[:start] + code[end:]
+    code = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", code)
+    lexer = shlex.shlex(code, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return code, list(lexer)
+    except ValueError:
+        return None
+
+
+def _binds_risky_name(code: str, words: list[str]) -> bool:
+    """Whether a variable that makes a command run a program is set without "NAME="."""
+    if re.search(RISKY_BINDING, _plain_text(code)):
+        return True
+    # A target held in a variable cannot be known here.
+    if re.search(r"""\bread\b(?:[ \t]+-\w+)*[ \t]+"?\$""", code):
+        return True
+    named = any(re.fullmatch(RISKY_NAME, word) for word in words)
+    if named and "read" in words:
+        return True
+    for command, first, second in zip(words, words[1:] + [""], words[2:] + ["", ""]):
+        if command == "for" and re.fullmatch(RISKY_NAME, first):
+            return True
+        if command == "printf" and first.startswith("-v"):
+            target = first[2:] or second
+            if "$" in target or re.fullmatch(RISKY_NAME, target):
+                return True
+    return False
+
+
+def _awk_runs_a_program(code: str, words: list[str]) -> bool:
+    """Whether awk may run a program: system(), getline or an output pipe."""
+    # An unquoted variable can turn into an option that loads a program.
+    if re.search(r"""\bawk\b[^\n;|&'"]*(?<![\\\w=])\$[{\w]""", code):
+        return True
+    for word in words:
+        if re.search(r"\bsystem\s*\(|\bgetline\b", word):
+            return True
+        if re.search(r"\bprintf?\b", word):
+            # A "|" inside a string is text. With a regex literal, strings cannot be told apart.
+            program = word if "/" in word else re.sub(AWK_STRING, "", word)
+            if "|" in program.replace("||", ""):
+                return True
+    return False
+
+
 def _names_credential(code: str) -> bool:
     """Whether git code may name a credential, which git reads from objects the sandbox cannot see."""
     plain = _plain_text(code)
     # "HEAD:.e$x" names a file that cannot be known here.
-    if re.search(r":[^\s:]*\$", plain):
+    if re.search(r":[^\s:]*(?:\$|\{[^\s}]*[,.])", plain):
+        return True
+    # "p=HEAD:.e" holds a rev:path that a later word can finish.
+    if re.search(r"""(?:^|[;&|\s(])[A-Za-z_]\w*=["']?[\w./^~-]+:""", code):
         return True
     if any(folder in plain.lower() for folder in SECRET_FOLDERS):
         return True
@@ -801,16 +856,18 @@ def _sandboxed_input(request: dict) -> dict | None:
         if not isinstance(path, str) or not _safe_path(path, _project_dirs(request.get("cwd"))):
             return None
     if language == "shell":
+        parsed = _commands(code)
+        if parsed is None:
+            return None
+        bare, words = parsed
         # These read the text itself: a command the routing missed cannot switch them off.
         # Both forms, as joining lines or removing quotes can each hide or reveal a word.
-        plain = _plain_text(code)
-        texts = (code, plain)
-        if re.search(RISKY_BINDING, plain):
+        texts = (code, _plain_text(bare))
+        if _binds_risky_name(bare, words):
             return None
-        # awk runs other programs through system(), getline and pipes.
-        if any(re.search(r"\bawk\b", t) for t in texts) and re.search(AWK_RUNS, code):
+        if any(re.search(AWK_WORD, t) for t in texts) and _awk_runs_a_program(bare, words):
             return None
-        if any(re.search(r"\bgit\b", t) for t in texts) and _names_credential(code):
+        if any(re.search(GIT_WORD, t) for t in texts) and _names_credential(code):
             return None
         if not _routes_shell(code):
             return None

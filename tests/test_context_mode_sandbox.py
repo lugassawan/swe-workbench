@@ -236,6 +236,23 @@ def test_git_status_does_not_report_an_untouched_env_template_as_changed(work):
     assert (result.returncode, result.stdout) == (0, ""), result.stderr
 
 
+@pytest.mark.parametrize("code", ["./tool", "PATH=.:$PATH; tool"])
+def test_a_program_in_the_work_tree_cannot_be_run(work, code):
+    (work / "tool").write_text("#!/bin/sh\necho TOOL-RAN\n")
+    (work / "tool").chmod(0o755)
+    result = attempt(code, work)
+    assert "TOOL-RAN" not in result.stdout
+
+
+def test_git_ignores_a_bare_repository_inside_the_work_tree(work):
+    vendor = work / "vendor"
+    subprocess.run(["git", "init", "-q", "--bare", str(vendor)], env=_CLEAN_ENV, check=True, capture_output=True)
+    for key, value in (("core.bare", "false"), ("core.worktree", "."), ("core.fsmonitor", "echo MONITOR-RAN >&2; :")):
+        subprocess.run(["git", "--git-dir", str(vendor), "config", key, value], env=_CLEAN_ENV, check=True)
+    result = attempt("git -C vendor status 2>&1", work)
+    assert "MONITOR-RAN" not in result.stdout + result.stderr
+
+
 def test_directory_named_credentials_can_be_searched(work):
     (work / "credentials").mkdir()
     (work / "credentials" / "tls.go").write_text("package credentials\n")
