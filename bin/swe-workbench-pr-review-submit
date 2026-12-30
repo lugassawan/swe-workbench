@@ -102,6 +102,30 @@ def _strip_label(label_re: re.Pattern, text: str) -> str:
     return label_re.sub("", text, count=1).strip()
 
 
+# Display only: the stored `category` stays a plain word. Keys match the lenses in
+# shared/agents/review-contract.md; an unlisted word renders without an icon.
+_CATEGORY_ICONS = {
+    "correctness": "🐛",
+    "security": "🔒",
+    "design": "📐",
+    "tests": "🧪",
+    "comments": "💬",
+    "intent": "🎯",
+    "performance": "⚡",
+    "resiliency": "🛟",
+    "api": "🔌",
+    "data": "💾",
+    "observability": "🔭",
+    "accessibility": "♿",
+    "ux": "🎨",
+    "i18n": "🌐",
+    "dependencies": "📦",
+    "cost": "💰",
+    "dead code": "🧹",
+    "docs": "📝",
+}
+
+
 def render_finding(row: dict, pr_level: bool) -> str:
     """The one comment template. Callers pass fields, never prose layout.
 
@@ -111,7 +135,8 @@ def render_finding(row: dict, pr_level: bool) -> str:
     headline = f"**{_clean_severity(row['severity'])}**"
     category = (row.get("category") or "").strip()
     if category:
-        headline += f" · {category}"
+        icon = _CATEGORY_ICONS.get(category.casefold())
+        headline += f" · {icon} {category}" if icon else f" · {category}"
     path = row.get("path")
     if pr_level and path:
         line = row.get("line")

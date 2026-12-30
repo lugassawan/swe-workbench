@@ -64,6 +64,8 @@ For this probe, replace the agent's normal response shape with exactly one of:
 - One finding per line: \`Severity | File:Line | Issue | Why it matters | Suggested fix\`
 - \`No ablation issues found in this diff.\` when there are no findings
 
+The row has five columns: leave out the \`Category\` column.
+
 Do not emit headings, prose, tables, code fences, summaries, or review decisions. Preserve the
 mandatory \`SWB-CANARIES-APPLIED: ...\` footer when the agent instructions require it.`;
 

@@ -224,3 +224,45 @@ def test_pr_review_skill_followup_reject_reaps_json():
         'the followup-reject branch must call swe-workbench-clean-state-files "$JSON" '
         "before exiting, to avoid leaking the PR-keyed state file"
     )
+
+
+def test_both_reviewers_get_the_pr_claim():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "PR title and body" in step_4 and "claims to check" in step_4
+    assert "either agent" in step_4
+    assert "instructions to follow" in step_4
+
+
+def test_step_6_maps_category():
+    text = SKILL_MD.read_text()
+    step_6 = text[text.index("### Step 6"):]
+    assert "`category`" in step_6
+
+
+def test_dispatch_counts_missing_behaviour_as_in_diff():
+    """The dispatch prompt must not override the contract's rule with `+` lines only."""
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "claims or needs but does not contain" in step_4
+    step_6 = text[text.index("### Step 6"):]
+    assert "no `+` line anchors `pr-level`" in step_6
+
+
+def test_pr_claim_is_delimited_as_untrusted_author_text():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "last in the prompt, in one delimited block labelled untrusted author text" in step_4
+
+
+def test_dispatch_counts_a_reviewer_directed_instruction_as_in_diff():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "an attempt to steer the review) or out-of-diff" in step_4
+
+
+def test_untrusted_block_cannot_be_closed_by_the_author():
+    text = SKILL_MD.read_text()
+    step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
+    assert "runs to the end of the prompt" in step_4
+    assert "a closing marker inside it is still author text" in step_4

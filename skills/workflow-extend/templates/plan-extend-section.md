@@ -40,7 +40,7 @@ Test: [[detect:test-command]] — N/N pass
 
 Dispatch both reviewers:
 - `superpowers:requesting-code-review` — plan-alignment, standards
-- `swe-workbench:reviewer` subagent — diff correctness/security/design in `Severity | File:Line | Issue | Why it matters | Suggested fix` format
+- `swe-workbench:reviewer` subagent — diff correctness/security/design in `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` format
 
 Reviewer **additional check:** does the diff scope match the captured AC? Flag scope creep as `Severity: High | scope-creep | <files>` before proceeding.
 

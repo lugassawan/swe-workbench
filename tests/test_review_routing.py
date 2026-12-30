@@ -367,3 +367,62 @@ class TestAgentReachableVia:
             text = agent_file.read_text(encoding="utf-8")
             assert "**Reachable via:**" in text, \
                 f"{agent_file.name} must have a '**Reachable via:**' annotation"
+
+
+class TestAutoModeIsAlwaysGeneral:
+    """With no --mode the general reviewer runs; specialist rules only suggest deeper passes."""
+
+    def _step_2(self) -> str:
+        text = REVIEW_PATH.read_text(encoding="utf-8")
+        return text[text.index("## Step 2"):text.index("## Local-diff mode")]
+
+    def test_omitted_mode_resolves_to_general_for_local_and_pr(self):
+        step = self._step_2()
+        assert "always resolves to `general`" in step
+        assert "Inferred mode: general — reason:" in step
+        assert "PR mode:" in step and "Local-diff mode:" in step
+
+    def test_specialist_matches_are_suggestions_not_routes(self):
+        step = self._step_2()
+        assert "Deeper pass available: --mode" in step
+        assert "report every match" in step
+        assert "first match wins" not in step
+
+
+class TestDeeperPassSuggestionRules:
+    """A suggestion replaces nothing, so the rules must not stay as narrow as exclusive routes."""
+
+    def _rule(self, name: str) -> str:
+        text = REVIEW_PATH.read_text(encoding="utf-8")
+        return next(line for line in text.splitlines() if re.match(rf"\d\. \*\*{name}\*\*", line))
+
+    @pytest.mark.parametrize("name", ["dependency", "accessibility"])
+    def test_one_matching_file_is_enough(self, name):
+        rule = self._rule(name)
+        assert "ANY changed file" in rule and "ALL changed files" not in rule
+
+    def test_performance_has_no_size_cap(self):
+        assert "200 lines" not in self._rule("performance")
+
+
+def _section(start: str, end: str) -> str:
+    """Slice between two real headings; both are also mentioned inline earlier in the file."""
+    text = REVIEW_PATH.read_text(encoding="utf-8")
+    first = re.search(rf"^{start}$", text, re.MULTILINE).start()
+    return text[first:re.search(rf"^{end}$", text, re.MULTILINE).start()]
+
+
+def test_mode_lines_open_the_local_report_and_precede_the_pr_review():
+    """A fresh session skipped them when the report format never asked for them."""
+    assert "Open the report with the Step 2 lines, verbatim" in _section("## Local-diff mode", "## PR mode")
+    assert "Print the Step 2 lines before invoking" in _section("## PR mode", "## Specialist post sub-flow")
+
+
+def test_accessibility_suggestion_reads_the_matching_files_own_diff():
+    """Markup quoted in a README must not turn a stylesheet tweak into an accessibility pass."""
+    assert "that file's own diff includes interactive markup" in _section("## Step 2.*", "## Local-diff mode")
+
+
+def test_pr_mode_report_opens_with_the_mode_lines():
+    """Asking only for an early print was skipped by a fresh session."""
+    assert "open your final report with them" in _section("## PR mode", "## Specialist post sub-flow")
