@@ -205,3 +205,54 @@ Track A's ratchets are live in `scripts/validate.py`: `SKILL_DESCRIPTION_BUDGET_
 swe-workbench Pi contributor and can grow unbounded, which is the exact failure mode the umbrella
 opened with (ratchet machinery pointed at the wrong surface). Out of scope for this pass by
 deliberate choice; a candidate for a future ratchet issue.
+
+---
+
+## Re-tier pass — 2026-12-30
+
+Per-agent re-audit of all 24 agents against the current model generation. The earlier `model:`
+and `effort:` values were chosen on older models, and vendor guidance for the current Sonnet is
+to start at `medium` and raise it only when that is not enough
+([effort guidance](https://platform.claude.com/docs/en/build-with-claude/effort)). Every agent
+now runs at `high`; one agent moves tier. These choices are reasoned, not benchmarked.
+
+Rule applied: a `sonnet` agent drops from `xhigh` to `high` when a test gate, verifier or later
+review catches its misses, or its output is advisory. An `opus` agent stays at `high` because its
+misses are silent. A `haiku` agent stays at `high` because its work is knowledge work that is
+already cheap.
+
+| Agent | Model | Effort | Keep/bump rationale |
+|---|---|---|---|
+| accessibility-auditor | sonnet | high | Keep tier: advisory findings against a fixed WCAG catalog |
+| alignment-assessor | sonnet | high | Keep tier: advisory; a person decides what to do about drift |
+| architect | opus | high | Keep tier: a wrong constraint in a published ADR becomes precedent with no downstream gate |
+| auditor | sonnet | high | Keep tier: advisory breadth sweep; top findings can be fanned out for a deeper pass |
+| code-impl | sonnet | high | Keep tier: every change passes Verify and Review before it lands |
+| conflict-resolver | sonnet | high | Keep tier: a recommendation the user accepts or rejects, then verified |
+| contributor-auditor | sonnet | high | Keep tier: advisory triage that never posts to the PR |
+| debugger | sonnet | high | Keep tier: the regression test must fail before the fix and pass after |
+| dependency-auditor | haiku | high | Keep: tabular report extracted from manifests |
+| e2e-test-verifier | haiku | high | Keep: runs specs and reports the result |
+| e2e-test-writer | sonnet | high | Keep tier: the verifier runs every spec afterwards |
+| migrator | opus | high | Keep tier: an irreversible phase with self-authored advance gates fails silently |
+| peer-reviewer | opus | high | Bump from sonnet: the last automated gate, so a miss ships |
+| performance-tuner | sonnet | high | Keep tier: advisory, starting from profiling evidence |
+| product-designer | sonnet | high | Keep tier: advisory heuristic checklist |
+| product-manager | haiku | high | Keep: structured issue from a template, previewed before filing |
+| redundancy-assessor | sonnet | high | Keep tier: never removes a file itself; ambiguity escalates |
+| refactorer | sonnet | high | Keep tier: tests stay green between steps or the step is reverted |
+| reviewer | sonnet | high | Keep tier: the opus peer review runs after it |
+| security-auditor | opus | high | Keep tier: a missed exploit reads as a clearance |
+| senior-engineer | opus | high | Keep tier: escalation target whose trade-off analysis nothing else can check |
+| tech-writer | haiku | high | Keep: document from template and inputs |
+| test-reviewer | sonnet | high | Keep tier: advisory, enumerable categories |
+| test-writer | haiku | high | Keep: tests generated from a behavioural spec |
+
+Final mix: 5 `opus`, 14 `sonnet`, 5 `haiku`.
+
+**Cost of the bump.** `swe-workbench:peer-reviewer` costs more per token on `opus` than on
+`sonnet`, except on Z.AI, where both tiers share a model and only thinking deepens. Unlike the four
+protected opus agents, its effort still drops one step under the Pi `economy` dispatch profile.
+
+**Z.AI under `economy`.** With `sonnet` agents now declaring `high`, `economy` lowers them to
+`medium`, so Z.AI's `sonnet` table maps `medium` to real `high` to keep them off `low`.
