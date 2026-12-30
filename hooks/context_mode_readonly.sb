@@ -39,7 +39,7 @@
 ; Reading another process's arguments and environment is a raw system call that no rule
 ; here stops, not even a sysctl-read deny. So the interpreters that can make one are refused,
 ; in either letter case. Python is refused only to shell code: routing screens Python code.
-(deny process-exec* (regex #"/([pP][eE][rR][lL]|[rR][uU][bB][yY]|[nN][oO][dD][eE]|[bB][uU][nN]|[dD][eE][nN][oO]|[sS][wW][iI][fF][tT]|[pP][hH][pP]|[lL][uU][aA][jJ][iI][tT]|[pP][yY][pP][yY]|[lL][lL][dD][bB]|[jJ][uU][lL][iI][aA]|[jJ][aA][vV][aA]|[jJ][sS][hH][eE][lL][lL]|[sS][wW][iI][fF][tT]-[fF][rR][oO][nN][tT][eE][nN][dD]|[pP][wW][sS][hH])[-0-9.]*$"))
+(deny process-exec* (regex #"/([pP][eE][rR][lL]|[rR][uU][bB][yY]|[nN][oO][dD][eE]|[bB][uU][nN]|[dD][eE][nN][oO]|[sS][wW][iI][fF][tT]|[pP][hH][pP]|[lL][uU][aA][jJ][iI][tT]|[pP][yY][pP][yY]|[lL][lL][dD][bB]|[jJ][uU][lL][iI][aA]|[jJ][aA][vV][aA]|[jJ][sS][hH][eE][lL][lL]|[sS][wW][iI][fF][tT]-[fF][rR][oO][nN][tT][eE][nN][dD]|[pP][wW][sS][hH]|[tT][cC][lL][sS][hH]|[wW][iI][sS][hH]|[eE][xX][pP][eE][cC][tT])[-0-9.]*$"))
 (if (equal? (param "MODE") "shell")
     (deny process-exec* (regex #"/[pP][yY][tT][hH][oO][nN][-0-9.]*t?$")))
 
@@ -69,3 +69,10 @@
     (regex #"/Library/(Keychains|Cookies|Safari)(/|$)")
     (regex #"/Library/Containers/com\.apple\.Safari(/|$)")
     (regex #"/Library/Application Support/(Google/Chrome|BraveSoftware|Firefox|Microsoft Edge|Chromium|Arc)(/|$)"))
+
+; Env templates hold no secrets, and git reports a tracked file it cannot open as modified.
+(allow file-read-data file-read-xattr
+    (regex #"/\.env\.(example|sample|template)$"))
+; A source folder may be called credentials: its files stay readable, so let it be listed.
+(allow file-read-data
+    (require-all (vnode-type DIRECTORY) (regex #"/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]$")))

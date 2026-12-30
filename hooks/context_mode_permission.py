@@ -598,6 +598,7 @@ GIT_LISTINGS = {
 }
 # Variables that make a later command run a program.
 RISKY_ASSIGNMENT = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)="
+AWK_RUNS = r"""\bsystem\s*\(|\bgetline\b|\bprintf?\b[^\n;{}'|]*\|&?\s*\""""
 # Arguments that write, or run another program.
 RISKY_ARGUMENTS = {
     # Only -F and -v: other options can load a program the awk check below cannot see.
@@ -628,6 +629,10 @@ def _sandbox_available() -> bool:
     return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
 
 
+# Arithmetic and parameter expansions simple enough to skip: no quotes, parentheses or newlines.
+EXPANSION = re.compile(r"\$\(\([\w \t$+*/%<>=!&|^~?:,.-]*\)\)|\$\{[\w \t$#!@*?:%/.,=+^\[\]-]*\}")
+
+
 def _plain(text: str) -> str:
     """Quoted text with anything that could end a word or a command replaced by "_"."""
     return re.sub(r"[^A-Za-z0-9_=./-]", "_", text)
@@ -655,12 +660,11 @@ def _skeletons(code: str) -> list[str] | None:
         if char == "`":
             return None
         if code.startswith(("$((", "${"), i):
-            end = code.find("))" if code[i + 1] == "(" else "}", i)
-            # A quoted "}" or "))" would end the span early and hide what follows.
-            if end < 0 or "$(" in code[i + 2 : end] or re.search(r"""[`'"\\]""", code[i:end]):
+            expansion = EXPANSION.match(code, i)
+            if expansion is None:
                 return None
             out.append("_")
-            i = end + (2 if code[i + 1] == "(" else 1)
+            i = expansion.end()
             continue
         if code.startswith("$(", i):
             out.append("_")
@@ -671,13 +675,16 @@ def _skeletons(code: str) -> list[str] | None:
             frame[1] = not quoted
         elif quoted:
             out.append(_plain(char))
+        elif code.startswith("$'", i):
+            return None
         elif char == "'":
             end = code.find("'", i + 1)
             if end < 0:
                 return None
             out.append(_plain(code[i + 1 : end]))
             i = end
-        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|()"):
+        # After an escaped space, "#" is part of a word.
+        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|()") and code[i - 2 : i - 1] != "\\":
             end = code.find("\n", i)
             i = len(code) if end < 0 else end
             continue
@@ -715,46 +722,43 @@ def _git_routes(args: list[str]) -> bool:
     return name in GIT_READS
 
 
-def _routes_shell(code: str) -> set[str] | None:
-    """The commands the code runs, or None to prompt."""
+def _routes_shell(code: str) -> bool:
     skeletons = _skeletons(code)
     if skeletons is None:
-        return None
-    names: set[str] = set()
+        return False
     for text in skeletons:
         # Duplicating a descriptor and discarding output write no file.
         text = re.sub(r"[0-9]*>&[0-9]|(?:[0-9]+|&)?>{1,2}[ \t]*/dev/null(?![^ \t\n;&|<>])", " ", text)
         # A lone "&" starts a background job.
         if ">" in text or "<<" in text or re.search(r"(?<![&|<])&(?![&>])", text):
-            return None
+            return False
         for segment in re.split(r"[;&|\n]+", re.sub(r"<[ \t]*[^ \t\n;&|<>]*", " ", text)):
             words = segment.split()
             while words and (words[0] in KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[0])):
                 if re.match(RISKY_ASSIGNMENT, words[0]):
-                    return None
+                    return False
                 words = words[1:]
             if not words or words[0] == "for":
                 continue
             directory, _, name = words[0].rpartition("/")
             if (directory and directory not in ("/bin", "/usr/bin")) or (name or "[") not in READERS:
-                return None
+                return False
             if name == "git" and not _git_routes(words[1:]):
-                return None
+                return False
             risky = RISKY_ARGUMENTS.get(name)
             if risky and any(re.fullmatch(risky, word) for word in words[1:]):
-                return None
-            names.add(name)
-    # awk runs other programs through system(), getline and a pipe to a string.
-    awk_runs = r"""\bsystem\s*\(|\bgetline\b|\bprintf?\b[^\n;{}'|]*\|&?\s*\""""
-    if "awk" in names and re.search(awk_runs, code):
-        return None
-    return names
+                return False
+    return True
+
+
+def _plain_text(code: str) -> str:
+    """As the shell passes it on: a continued line joined, quotes and backslashes removed."""
+    return re.sub(r"""\\\n|['"\\]""", "", code)
 
 
 def _names_credential(code: str) -> bool:
     """Whether git code may name a credential, which git reads from objects the sandbox cannot see."""
-    # Also as the shell passes it on: a continued line joined, quotes and backslashes removed.
-    plain = re.sub(r"""\\\n|['"\\]""", "", code)
+    plain = _plain_text(code)
     # "HEAD:.e$x" names a file that cannot be known here.
     if re.search(r":[^\s:]*\$", plain):
         return True
@@ -781,8 +785,14 @@ def _sandboxed_input(request: dict) -> dict | None:
         if not isinstance(path, str) or not _safe_path(path, _project_dirs(request.get("cwd"))):
             return None
     if language == "shell":
-        names = _routes_shell(code)
-        if names is None or ("git" in names and _names_credential(code)):
+        # The next two read the raw text: a command the routing missed cannot switch them off.
+        plain = _plain_text(code)
+        # awk runs other programs through system(), getline and a pipe to a string.
+        if re.search(r"\bawk\b", plain) and re.search(AWK_RUNS, code):
+            return None
+        if re.search(r"\bgit\b", plain) and _names_credential(code):
+            return None
+        if not _routes_shell(code):
             return None
     if language == "python" and PYTHON_PROMPTS.search(code):
         return None

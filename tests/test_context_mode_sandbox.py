@@ -166,6 +166,9 @@ def test_unix_socket_is_blocked():
         "/usr/bin/perl -e 1",
         "/usr/bin/ruby -e 1",
         "/usr/bin/python3 -c 1",
+        "/usr/bin/tclsh </dev/null",
+        "/usr/bin/expect -v",
+        "/usr/bin/wish </dev/null",
         f"{sys.executable} -c 1",
     ],
 )
@@ -218,6 +221,28 @@ def test_stderr_is_forwarded_before_the_code_ends(work):
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         process.stderr.close()
+
+
+def test_git_status_does_not_report_an_untouched_env_template_as_changed(work):
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    templates = [".env.example", ".env.sample", ".env.template"]
+    for name in templates:
+        (work / name).write_text("KEY=\n")
+    for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-qm", "first"]):
+        subprocess.run(["git", *args], cwd=work, env=_CLEAN_ENV, check=True, capture_output=True)
+    for name in templates:
+        os.utime(work / name, (1, 1))
+    result = run("git status --short", work)
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
+
+
+def test_directory_named_credentials_can_be_searched(work):
+    (work / "credentials").mkdir()
+    (work / "credentials" / "tls.go").write_text("package credentials\n")
+    (work / "credentials.json").write_text(MARKER)
+    result = run("grep -r package .", work)
+    assert "package credentials" in result.stdout
+    assert MARKER not in attempt("cat credentials.json", work).stdout
 
 
 def test_text_in_a_file_is_not_taken_for_a_denial(work):

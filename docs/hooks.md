@@ -32,8 +32,8 @@ The kernel then enforces read-only:
   unix sockets.
 - `osascript`, `open`, `launchctl`, `security`, `defaults`, `pbcopy`, `pbpaste`
   and setuid programs such as `ps` cannot be run. Neither can `perl`, `ruby`,
-  `node`, `bun`, `deno`, `swift`, `php`, `luajit`, `pypy`, `lldb`, `julia`, `java`, `jshell`, `swift-frontend` or
-  `pwsh`, nor, from shell code,
+  `node`, `bun`, `deno`, `swift`, `php`, `luajit`, `pypy`, `lldb`, `julia`, `java`, `jshell`, `swift-frontend`, `pwsh`,
+  `tclsh`, `wish` or `expect`, nor, from shell code,
   `python`. Other processes cannot be signalled.
 - Credential files cannot be read, by any name or through a symlink: the list
   [below](#credentials), plus `.claude.json`, shell and database history,
@@ -71,6 +71,10 @@ sandboxed, with or without `file`. These still prompt:
   enable this if you might run it on content that tries to make the model do so.
 - Any non-credential file you can read may be printed into the conversation,
   including by a recursive search.
+- `.env.example`, `.env.sample` and `.env.template` are readable.
+- git cannot open a tracked file that a credential rule protects, such as a
+  `*.pem` fixture, so `git status` and `git diff` can report it as modified when
+  only its timestamp changed, with no notice.
 - An existing hard link to a credential file bypasses the path rules.
 - The notice depends on the blocked program reporting the failure. `2>/dev/null`
   hides it, and a program that says nothing, such as `curl -s`, shows no notice.

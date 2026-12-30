@@ -732,6 +732,7 @@ SANDBOXED_SHELL = [
     "grep -n process.env README.md; grep -n credentials README.md",
     "grep -n getline README.md; grep -rn 'system(' .",
     "cat .env",
+    "echo $(($n + 1)) ${#list[@]} ${f%.md} ${x:-$HOME}",
     "awk -F, -v n=1 '{print $n}' a.csv",
 ]
 
@@ -805,6 +806,11 @@ PROMPTED_SHELL = [
     "git show HEAD:.en\\\nv",
     "x=nv; git show HEAD:.e$x",
     "git log -p -- .env",
+    "echo $((1) ) ; java X # ))",
+    "echo ${x:-a # }\njava X",
+    "echo \\ # ; mkdir x",
+    "echo $'a\\'b'; mkdir x",
+    "echo $((1) ); git show HEAD:.env # ))",
     "x=1; cat a | git show HEAD:.env",
     "awk -E prog.awk",
     "awk --fil=prog.awk",
