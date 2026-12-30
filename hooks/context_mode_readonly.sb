@@ -14,6 +14,19 @@
     (subpath (string-append (param "HOME") "/.cargo/bin"))
     (subpath (string-append (param "HOME") "/.asdf/installs"))
     (subpath (string-append (param "HOME") "/.pyenv/versions")))
+; The same folders for libraries, so none from the work tree can be injected or imported.
+; The other two hold the system's own library cache.
+(deny file-map-executable)
+(allow file-map-executable
+    (subpath "/bin") (subpath "/sbin") (subpath "/usr") (subpath "/System")
+    (subpath "/Library") (subpath "/Applications") (subpath "/opt/homebrew") (subpath "/nix/store")
+    (subpath (param "RUNTIME"))
+    (subpath (string-append (param "HOME") "/.local/bin"))
+    (subpath (string-append (param "HOME") "/.local/share/mise/installs"))
+    (subpath (string-append (param "HOME") "/.cargo/bin"))
+    (subpath (string-append (param "HOME") "/.asdf/installs"))
+    (subpath (string-append (param "HOME") "/.pyenv/versions"))
+    (subpath "/private/preboot") (subpath "/private/var/db/dyld"))
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
 

@@ -599,8 +599,14 @@ GIT_LISTINGS = {
 # Variables that make a later command run a program.
 RISKY_NAME = r"(GIT_\w*|\w*PAGER|PATH|HOME|XDG_CONFIG_HOME|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)"
 RISKY_ASSIGNMENT = RISKY_NAME + "="
-# The same names assigned by ${NAME:=x} or $((NAME=1)). for, read and printf are checked word by word.
-RISKY_BINDING = rf"\$\{{{RISKY_NAME}:?=|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
+# The same names assigned without "NAME=". This reads the text itself, so it also sees inside "$( )".
+RISKY_BINDING = (
+    rf"\bfor\s+{RISKY_NAME}\b"
+    rf"|\bread\b[^\n;|&<>)]*(?<![$\w{{/.-]){RISKY_NAME}(?![\w/.-])"
+    rf"|\bprintf\s+-v\s*{RISKY_NAME}\b"
+    rf"|\$\{{{RISKY_NAME}:?="
+    rf"|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
+)
 # A command name, not part of a file name such as ".git".
 GIT_WORD = r"(?<![\w.-])git(?![\w./-])"
 AWK_WORD = r"(?<![\w.-])awk(?![\w./-])"
@@ -619,8 +625,8 @@ RISKY_ARGUMENTS = {
 # Obvious writes, network and subprocesses, and the ways to make a raw system call:
 # the sandbox cannot stop one of those from reading another process's environment.
 PYTHON_PROMPTS = re.compile(
-    r"""(?<!\w)_?(?:subprocess|posixsubprocess|create_subprocess_\w+|socket|socketserver|urllib3?|requests|httpx
-        |http\.client|ftplib|smtplib|multiprocessing|webbrowser|ctypes|cffi|psutil|importlib|runpy|__import__)(?!\w)
+    r"""subprocess|ctypes|cffi|psutil|importlib|multiprocessing|__import__
+    |(?<!\w)_?(?:socket|socketserver|urllib3?|requests|httpx|http\.client|ftplib|smtplib|webbrowser|runpy)(?!\w)
     |\bsys\s*\.\s*path\b|\b(?:eval|exec)\s*\(|\bpty\b
     |\bfrom\s+os\s+import\b(?![ \t]+path[ \t]*(?:$|[;\n\#]))
     |\bimport\s+os\s+as\b
@@ -759,6 +765,15 @@ def _routes_shell(code: str) -> bool:
                 return False
             if name == "git" and not _git_routes(words[1:]):
                 return False
+            # "set -k" makes every later "NAME=value" word an assignment.
+            options = words[1 : words.index("--") if "--" in words else len(words)]
+            if name == "set" and any(re.fullmatch(r"-[A-Za-z]*k[A-Za-z]*|keyword|.*\$.*", word) for word in options):
+                return False
+            # A brace, glob or variable can spell the name of the variable being set.
+            binds = name == "read" or (name == "printf" and words[1:2] and words[1].startswith("-v"))
+            targets = words[1:] if name == "read" else words[1:3]
+            if binds and any(re.search(r"[{\[*?]", word) for word in targets):
+                return False
             risky = RISKY_ARGUMENTS.get(name)
             if risky and any(re.fullmatch(risky, word) for word in words[1:]):
                 return False
@@ -795,6 +810,9 @@ def _binds_risky_name(code: str, words: list[str]) -> bool:
     # A target held in a variable cannot be known here.
     if re.search(r"""\bread\b(?:[ \t]+-\w+)*[ \t]+"?\$""", code):
         return True
+    # After "set -k" a trailing word is an assignment; this one injects a library.
+    if any(re.match(r"DYLD_\w*=", word) for word in words):
+        return True
     named = any(re.fullmatch(RISKY_NAME, word) for word in words)
     if named and "read" in words:
         return True
@@ -815,6 +833,9 @@ def _awk_runs_a_program(code: str, words: list[str]) -> bool:
         return True
     for word in words:
         if re.search(r"\bsystem\s*\(|\bgetline\b", word):
+            return True
+        # Inside "$( )" the word is shell text around the program, so no string can be skipped.
+        if "$(" in word and re.search(r"\bprintf?\b", word) and "|" in word.replace("||", ""):
             return True
         if re.search(r"\bprintf?\b", word):
             # A "|" inside a string is text. With a regex literal, strings cannot be told apart.

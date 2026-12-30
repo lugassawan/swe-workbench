@@ -4,6 +4,7 @@ import importlib.util
 import os
 import select
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -242,6 +243,25 @@ def test_a_program_in_the_work_tree_cannot_be_run(work, code):
     (work / "tool").chmod(0o755)
     result = attempt(code, work)
     assert "TOOL-RAN" not in result.stdout
+
+
+def test_a_library_in_the_work_tree_cannot_be_loaded(work):
+    # A copy of one of Python's own compiled modules stands in for a library a repository ships.
+    modules = sorted(Path(sys.base_prefix).glob("lib/python*/lib-dynload/*.so"))
+    if not modules:
+        pytest.skip("no compiled module to copy")
+    original = modules[0]
+    library = work / original.name
+    shutil.copy(original, library)
+    name = library.name.split(".")[0]
+    code = (
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location({name!r}, {str(library)!r})\n"
+        "try:\n    importlib.util.module_from_spec(spec)\n    print('LOADED')\n"
+        "except ImportError:\n    print('REFUSED')"
+    )
+    result = run(code, work, language="python")
+    assert result.stdout.startswith("REFUSED"), result.stdout + result.stderr
 
 
 def test_git_ignores_a_bare_repository_inside_the_work_tree(work):
