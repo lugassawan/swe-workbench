@@ -208,7 +208,7 @@ deliberate choice; a candidate for a future ratchet issue.
 
 ---
 
-## Re-tier pass — 2026-12-30 (#837)
+## Re-tier pass — 2026-12-30
 
 Per-agent re-audit of all 24 agents against the current model generation. The earlier `model:`
 and `effort:` values were chosen on older models, and vendor guidance for the current Sonnet is
