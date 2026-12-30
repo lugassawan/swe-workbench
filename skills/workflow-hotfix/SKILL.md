@@ -99,7 +99,7 @@ Run exactly the same two gates `workflow-development` runs, just against the now
 - **Review — BOTH in parallel, neither optional:**
   - `superpowers:requesting-code-review` (a **Skill**) — plan-alignment, standards.
   - `swe-workbench:reviewer` (a **subagent**) — diff correctness/security/design in
-    `Severity | File:Line | Issue | Why it matters | Suggested fix` format.
+    `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` format.
 
 Fix Critical/Important issues on the branch, re-verify, re-review, then `git push` — the open PR
 updates in place. Do not open a second PR.

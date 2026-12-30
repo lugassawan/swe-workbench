@@ -1,4 +1,4 @@
-"""Ratchet test for agents/*.md model tier assignments (issue #612)."""
+"""Ratchet test for agents/*.md model tier assignments."""
 
 from pathlib import Path
 
@@ -13,8 +13,8 @@ COST_AUDIT = ROOT / "docs" / "cost-audit.md"
 VALID_TIERS = {"haiku", "sonnet", "opus"}
 VALID_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 
-# Encodes the #612 keep/bump pass; rationale lives in docs/cost-audit.md's
-# re-tier section. Bumped to opus: architect, migrator, security-auditor, senior-engineer.
+# Encodes the keep/bump passes; rationale lives in docs/cost-audit.md's
+# re-tier sections. Opus: architect, migrator, peer-reviewer, security-auditor, senior-engineer.
 EXPECTED_TIERS = {
     "accessibility-auditor": "sonnet",
     "alignment-assessor": "sonnet",
@@ -28,7 +28,7 @@ EXPECTED_TIERS = {
     "e2e-test-verifier": "haiku",
     "e2e-test-writer": "sonnet",
     "migrator": "opus",
-    "peer-reviewer": "sonnet",
+    "peer-reviewer": "opus",
     "performance-tuner": "sonnet",
     "product-designer": "sonnet",
     "product-manager": "haiku",
@@ -42,10 +42,10 @@ EXPECTED_TIERS = {
     "test-writer": "haiku",
 }
 
-# Mirrors pi/extensions/model-policy.ts's DEFAULT_TIER_EFFORT — every agent's `effort:` value is
-# the default for its `model:` tier (opus -> high, sonnet -> xhigh, haiku -> high). A future
-# agent-specific exception is a reviewed frontmatter edit to this map, not a silent drift.
-EXPECTED_EFFORTS = {name: {"opus": "high", "sonnet": "xhigh", "haiku": "high"}[tier] for name, tier in EXPECTED_TIERS.items()}
+# Mirrors pi/extensions/model-policy.ts's DEFAULT_TIER_EFFORT — every tier defaults to `high`,
+# so every agent's `effort:` is `high`. A future agent-specific exception is a reviewed
+# frontmatter edit to this map, not a silent drift.
+EXPECTED_EFFORTS = {name: "high" for name in EXPECTED_TIERS}
 
 
 def _agent_files():
@@ -116,7 +116,7 @@ def test_expected_efforts_matches_agents_directory():
     )
 
 
-RETIER_SECTION_HEADING = "## Re-tier pass — 2026-08-21 (#612)"
+RETIER_SECTION_HEADING = "## Re-tier pass — 2026-12-30"
 
 
 def test_every_opus_agent_is_recorded_in_cost_audit():
@@ -125,7 +125,7 @@ def test_every_opus_agent_is_recorded_in_cost_audit():
     text = COST_AUDIT.read_text(encoding="utf-8")
     assert RETIER_SECTION_HEADING in text, (
         f"docs/cost-audit.md must have a {RETIER_SECTION_HEADING!r} section "
-        "recording the #612 decisions — the pre-existing 2026-05-10 snapshot "
+        "recording that pass's decisions — the pre-existing 2026-05-10 snapshot "
         "does not count, since agent names it lists don't reflect this pass"
     )
     section = text.split(RETIER_SECTION_HEADING, 1)[1]

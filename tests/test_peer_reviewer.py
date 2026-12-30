@@ -17,8 +17,10 @@ def _text(name):
 
 def test_peer_matches_the_reviewer_setup():
     peer, reviewer = _frontmatter("peer-reviewer"), _frontmatter("reviewer")
-    for key in ("model", "effort", "tools"):
+    for key in ("effort", "tools"):
         assert peer[key] == reviewer[key]
+    # The peer is the last automated gate, so it runs one tier above the reviewer.
+    assert (peer["model"], reviewer["model"]) == ("opus", "sonnet")
 
 
 def test_peer_preloads_the_same_skills():

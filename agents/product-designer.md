@@ -2,7 +2,7 @@
 name: product-designer
 description: UX and product design reviewer — depth-first usability heuristics, visual hierarchy, interaction design, not a holistic code review or accessibility (WCAG) audit.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-product-design

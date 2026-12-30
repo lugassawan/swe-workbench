@@ -16,7 +16,6 @@ what this repo's frontmatter currently uses. A new key/tool/skill only trips a t
 docs/ci-validation.md §1, rather than a closed-form schema.
 """
 
-import difflib
 import json
 import os
 import re
@@ -110,7 +109,7 @@ MODEL_TIERS = {"haiku", "sonnet", "opus"}
 # actually on disk today (every agent uses its tier's DEFAULT_TIER_EFFORT). Mirrors MODEL_TIERS:
 # a new effort value on disk not also covered by MODEL_POLICY's exhaustive per-cell map would be
 # unreachable, since every cell already covers all 5 known efforts by construction.
-EFFORTS = {"high", "xhigh"}
+EFFORTS = {"high"}
 
 # Union of every comma-separated token across all agents/*.md `tools:` lines. Grows only
 # when an agent's frontmatter is edited to grant a new tool — not on every agent edit.
@@ -1529,20 +1528,18 @@ const stubPi = {
   async setModel(m) { flips.push(m.provider + "/" + m.id); return true; },
 };
 mod.registerPhase(stubPi, process.argv[3]);
-// google is the multi-id provider: both tier rows are ordered fallback lists, and find()
-// deliberately misses each row's preferred id so the adapter must walk to the fallback.
-const registry = {
-  find(provider, id) {
-    if (id === "gemini-4-argon" || id === "gemini-3.8-flash") return undefined;
-    return { provider, id };
-  },
-};
+// google's opus row is an ordered selector list; its preferred id is deliberately absent so the
+// adapter must fall through to the newest Pro. The older flash pins the newest-in-family pick.
+const offered = ["gemini-2.5-flash", "gemini-3.1-pro-preview", "gemini-3.7-flash", "gemini-2.5-pro-preview"];
+const registry = { getAvailable: () => offered.map((id) => ({ provider: "google", id })) };
+const notices = [];
 const ctx = {
   hasUI: true,
   mode: "non-tui",
-  ui: { notify() {}, confirm: async () => true },
-  model: { provider: "google", id: "gemini-3.8-flash" },
+  ui: { notify: (text) => notices.push(text), confirm: async () => true },
+  model: { provider: "google", id: "gemini-3.7-flash" },
   modelRegistry: registry,
+  scopedModels: [],
 };
 const start = (p) => handlers.before_agent_start({ prompt: p, systemPrompt: "" }, ctx);
 const editBlocked = () => {
@@ -1563,7 +1560,19 @@ start("x\\n<!-- swb-phase: plan -->\\ny");
 await tools.submit_plan.execute("t1", { plan: "p" }, undefined, () => {}, ctx);
 const approvalFlipsToExecuteFallback = flips[flips.length - 1];
 const executeReleasesGate = !editBlocked();
+// A scoped session (`--models`) holds the version: the newer model outside the scope is ignored.
+ctx.scopedModels = [{ model: { provider: "google", id: "gemini-2.5-pro-preview" } }];
+start("x\\n<!-- swb-phase: plan -->\\ny");
+await new Promise((done) => setImmediate(done));
+const scopedFlip = flips.pop();
+ctx.scopedModels = [{ model: { provider: "google", id: "gemini-3.5-flash-lite" } }];
+notices.length = 0;
+start("x\\n<!-- swb-phase: plan -->\\ny");
+await new Promise((done) => setImmediate(done));
+const scopeMissWarning = notices.join("\\n");
 console.log(JSON.stringify({
+  scopeMissWarning,
+  scopedFlip,
   armFlipsToPlanFallback, armed, restorePreservesArming, setDisarms,
   approvalFlipsToExecuteFallback, executeReleasesGate, flips,
 }));
@@ -1572,7 +1581,7 @@ console.log(JSON.stringify({
 
 @requires_node
 def test_phase_flip_and_model_select_runtime():
-    """Drive the real flip path end-to-end (ctx.model + modelRegistry.find + pi.setModel
+    """Drive the real flip path end-to-end (ctx.model + modelRegistry.getAvailable + pi.setModel
     stubbed so candidates actually resolve) and pin the model_select disarm/preserve
     invariant at runtime: arming flips to the tier row's FALLBACK id (preferred id missed),
     "restore" preserves the armed gate, "set" disarms it, and approval flips to the
@@ -1593,7 +1602,7 @@ def test_phase_flip_and_model_select_runtime():
     dumped = json.loads(result.stdout)
     assert dumped["armFlipsToPlanFallback"] == "google/gemini-3.1-pro-preview", (
         "arming must walk the opus row's candidate order to the fallback id, not stop "
-        "at the preferred id find() missed"
+        "at the preferred id the pool lacks"
     )
     assert dumped["armed"] is True
     assert dumped["restorePreservesArming"] is True, (
@@ -1603,9 +1612,15 @@ def test_phase_flip_and_model_select_runtime():
         'model_select source "set" (user override) must disarm the gate'
     )
     assert dumped["approvalFlipsToExecuteFallback"] == "google/gemini-3.7-flash", (
-        "approval must walk the sonnet row's candidate order to its fallback id"
+        "approval must pick the newest sonnet-row model on offer"
     )
     assert dumped["executeReleasesGate"] is True
+    assert "--models or enabledModels" in dumped["scopeMissWarning"], (
+        "a flip blocked by scoping must say that only scoped models were considered"
+    )
+    assert dumped["scopedFlip"] == "google/gemini-2.5-pro-preview", (
+        "the flip must pick from scoped models, like the task tool does"
+    )
     assert dumped["flips"] == [
         "google/gemini-3.1-pro-preview",
         "google/gemini-3.1-pro-preview",
@@ -2146,29 +2161,29 @@ def test_model_policy_is_exhaustive_over_known_tiers_and_efforts(model_policy_du
 # this is the one source of truth the matrix is asserted against, not a second hand-copied table.
 _TICKET_DEFAULT_MATRIX = {
     "anthropic": {
-        "opus": ("claude-opus-5-5", "high"),
-        "sonnet": ("claude-sonnet-5-5", "xhigh"),
-        "haiku": ("claude-haiku-5-5", "high"),
+        "opus": ("claude-opus-{v}", "high"),
+        "sonnet": ("claude-sonnet-{v}", "high"),
+        "haiku": ("claude-haiku-{v}", "high"),
     },
     "openai-codex": {
-        "opus": ("gpt-6-astra", "high"),
-        "sonnet": ("gpt-6.1-terra", "xhigh"),
-        "haiku": ("gpt-6-luna", "high"),
+        "opus": ("gpt-{v}-astra", "high"),
+        "sonnet": ("gpt-{v}-terra", "high"),
+        "haiku": ("gpt-{v}-luna", "high"),
     },
     "zai": {
-        "opus": ("glm-5.3", "max"),
-        "sonnet": ("glm-5.3", "high"),
-        "haiku": ("glm-5.3-flash", "high"),
+        "opus": ("glm-{v}", "max"),
+        "sonnet": ("glm-{v}", "high"),
+        "haiku": ("glm-{v}-flash", "high"),
     },
     "google": {
-        "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),
-        "sonnet": (["gemini-3.8-flash", "gemini-3.7-flash"], "high"),
-        "haiku": ("gemini-3.5-flash-lite", "high"),
+        "opus": (["gemini-4-argon", "gemini-{v}-pro{preview?}"], "high"),
+        "sonnet": ("gemini-{v}-flash", "high"),
+        "haiku": ("gemini-{v}-flash-lite", "high"),
     },
     "antigravity": {
-        "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),
-        "sonnet": (["gemini-3.8-flash", "gemini-3.7-flash"], "high"),
-        "haiku": ("gemini-3.5-flash-lite", "high"),
+        "opus": (["gemini-4-argon", "gemini-{v}-pro{preview?}"], "high"),
+        "sonnet": ("gemini-{v}-flash", "high"),
+        "haiku": ("gemini-{v}-flash-lite", "high"),
     },
 }
 
@@ -2209,7 +2224,7 @@ def test_zai_thinking_tables_use_real_rungs_and_keep_opus_strictly_deeper(model_
         "low": "high", "medium": "max", "high": "max", "xhigh": "max", "max": "max",
     }
     assert sonnet == {
-        "low": "low", "medium": "low", "high": "high", "xhigh": "high", "max": "high",
+        "low": "low", "medium": "high", "high": "high", "xhigh": "high", "max": "high",
     }
     assert haiku == {
         "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max",
@@ -2289,7 +2304,7 @@ if _PI_AI_DATA_DIR is None and os.environ.get("CI"):
     pytest.fail(
         "the pinned Pi catalog (node_modules/@earendil-works/pi-coding-agent's nested "
         "@earendil-works/pi-ai, or a hoisted install) was not found in CI — the pytest job must "
-        "run `npm ci` before this test can verify MODEL_POLICY's exact ids against the real "
+        "run `npm ci` before this test can verify MODEL_POLICY's selectors against the real "
         "catalog; check the pytest job's npm ci step",
         pytrace=False,
     )
@@ -2299,196 +2314,48 @@ requires_pi_ai_catalog = pytest.mark.skipif(
 )
 
 
-@requires_node
-@requires_pi_ai_catalog
-def test_model_policy_ids_exist_in_pinned_catalog(model_policy_dump):
-    """Every MODEL_POLICY cell names one or more exact ids — this asserts EVERY configured
-    alternative actually exists in the bundled Pi SDK's own catalog data, not just that at least
-    one does. A stale secondary fallback (one no longer present in the catalog) must fail here
-    even while the primary id remains valid — a present primary must never mask a stale
-    alternative that dispatch could still fall through to if the primary later disappears."""
-    assert _PI_AI_DATA_DIR is not None  # narrows for the type checker; requires_pi_ai_catalog already gates this
-    missing = []
-    for provider, tiers in model_policy_dump["policy"].items():
-        data_path = _PI_AI_DATA_DIR / PROVIDER_DATA_FILES[provider]
-        data = json.loads(data_path.read_text(encoding="utf-8"))
-        api = next(iter(data))
-        # Catalog keys are model-kind-prefixed ("chat:claude-opus-5") from Pi 1.0 on; strip the
-        # prefix so MODEL_POLICY's bare ids match under either shape.
-        ids_on_catalog = {key.removeprefix("chat:") for key in data[api]}
-        for tier, cell in tiers.items():
-            models = cell["model"] if isinstance(cell["model"], list) else [cell["model"]]
-            for model_id in models:
-                if model_id not in ids_on_catalog:
-                    missing.append(
-                        f"MODEL_POLICY[{provider!r}][{tier!r}].model {model_id!r} not found in "
-                        f"the pinned catalog ({data_path.relative_to(ROOT)})"
-                    )
-    assert not missing, "\n".join(missing)
-
-
-# ---------------------------------------------------------------------------
-# Normalized pinned-catalog golden ratchet (issue: advance MODEL_POLICY to current-generation
-# ids). A catalog bump that adds, removes, or changes the policy-relevant metadata of ANY chat
-# model — not only the ones MODEL_POLICY currently selects — must fail loudly with a
-# provider-scoped diff, so acknowledging the change means editing the committed fixture (a
-# reviewed source change), never an automatic rewrite or a runtime "pick the newest" heuristic.
-# ---------------------------------------------------------------------------
-
-PI_MODEL_CATALOG_FIXTURE_DIR = ROOT / "tests" / "fixtures" / "pi_model_catalog"
-
-_PI_CATALOG_GOLDEN_DRIVER = """
-import { readFileSync } from "node:fs";
+_PICK_DRIVER = """
 import { pathToFileURL } from "node:url";
-const [, , modelsJsPath, dataPath, logicalProvider, catalogSource] = process.argv;
-const mod = await import(pathToFileURL(modelsJsPath).href);
-const data = JSON.parse(readFileSync(dataPath, "utf8"));
-const api = Object.keys(data)[0];
-const entries = data[api];
-const ids = Object.keys(entries)
-  .filter((key) => key.startsWith("chat:"))
-  .map((key) => key.slice("chat:".length))
-  .sort();
-const models = {};
-for (const id of ids) {
-  const model = entries[`chat:${id}`];
-  models[id] = {
-    input: model.input,
-    reasoning: model.reasoning ?? false,
-    thinkingLevels: mod.getSupportedThinkingLevels(model),
-    cost: model.cost,
-    contextWindow: model.contextWindow,
-    maxTokens: model.maxTokens,
-  };
-}
-console.log(JSON.stringify({
-  schemaVersion: 1,
-  logicalProvider,
-  catalogSource,
-  models,
-}));
+const [, modPath, requestsJson] = process.argv;
+const { pickModel } = await import(pathToFileURL(modPath).href);
+console.log(JSON.stringify(JSON.parse(requestsJson).map(([selector, ids]) => pickModel([selector], ids) ?? null)));
 """
 
 
-def _pinned_catalog_snapshot(logical_provider: str) -> dict[str, object]:
-    """Normalizes the pinned catalog file backing `logical_provider` into the golden schema —
-    every chat model in that file, not only the ids MODEL_POLICY currently selects, so a newly
-    added sibling fails this ratchet even when every configured policy id remains valid.
-    `antigravity` is a logical provider only: it has no catalog file of its own and is always
-    backed by `google.json`, recorded here as `catalogSource: "google"` rather than silently
-    duplicated as if it were an independent source."""
-    assert _PI_AI_DATA_DIR is not None  # callers gate on requires_pi_ai_catalog
-    data_path = _PI_AI_DATA_DIR / PROVIDER_DATA_FILES[logical_provider]
-    models_js = _PI_AI_DATA_DIR.parent.parent / "models.js"
-    assert models_js.exists(), f"expected {models_js} alongside the pinned provider data"
-    catalog_source = "google" if logical_provider == "antigravity" else logical_provider
+def _resolve_selectors(policy):
+    """{(provider, tier, selector): id each selector picks from the pinned catalog, or None}."""
+    keys, requests = [], []
+    for provider, tiers in policy.items():
+        data = json.loads((_PI_AI_DATA_DIR / PROVIDER_DATA_FILES[provider]).read_text(encoding="utf-8"))
+        ids = [key.removeprefix("chat:") for key in data[next(iter(data))]]
+        for tier, cell in tiers.items():
+            selectors = cell["model"] if isinstance(cell["model"], list) else [cell["model"]]
+            for selector in selectors:
+                keys.append((provider, tier, selector))
+                requests.append([selector, ids])
     node = shutil.which("node")
     assert node is not None
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as tmp:
-        driver = Path(tmp) / "pi-catalog-golden-dump.mjs"
-        driver.write_text(_PI_CATALOG_GOLDEN_DRIVER, encoding="utf-8")
-        result = subprocess.run(
-            [
-                node, "--experimental-strip-types", str(driver),
-                str(models_js), str(data_path), logical_provider, catalog_source,
-            ],
-            capture_output=True, text=True, env=_CLEAN_ENV, timeout=30,
-        )
+    result = subprocess.run(
+        [node, "--experimental-strip-types", "--input-type=module", "-e", _PICK_DRIVER,
+         str(EXTENSIONS_DIR / "model-family.ts"), json.dumps(requests)],
+        capture_output=True, text=True, env=_CLEAN_ENV, timeout=30,
+    )
     assert result.returncode == 0, f"driver failed: {result.stderr}"
-    return json.loads(result.stdout)
-
-
-def _format_pi_catalog_diff(logical_provider: str, expected: dict[str, object], actual: dict[str, object]) -> str:
-    """Formats a committed-golden-vs-pinned-catalog mismatch: added/removed/changed model ids
-    first (the single-glance signal a reviewer needs), then a full unified diff of the
-    normalized payload for exact inspection."""
-    expected_models = expected.get("models", {})
-    actual_models = actual.get("models", {})
-    added = sorted(set(actual_models) - set(expected_models))
-    removed = sorted(set(expected_models) - set(actual_models))
-    changed = sorted(
-        model_id
-        for model_id in set(expected_models) & set(actual_models)
-        if expected_models[model_id] != actual_models[model_id]
-    )
-    expected_lines = json.dumps(expected, indent=2, sort_keys=True).splitlines(keepends=True)
-    actual_lines = json.dumps(actual, indent=2, sort_keys=True).splitlines(keepends=True)
-    diff = "".join(
-        difflib.unified_diff(
-            expected_lines, actual_lines,
-            fromfile=f"committed/{logical_provider}.json",
-            tofile=f"pinned/{logical_provider}.json",
-        )
-    )
-    return (
-        f"{logical_provider} catalog differs from committed golden\n"
-        f"added IDs: {added}\n"
-        f"removed IDs: {removed}\n"
-        f"changed IDs: {changed}\n"
-        f"{diff}"
-    )
-
-
-def test_pi_catalog_diff_reports_added_removed_and_changed_ids():
-    """Pure-Python unit test for the golden-mismatch formatter — no Node, no pinned catalog,
-    just the diff shape a reviewer sees when a provider catalog drifts from its committed
-    fixture: which ids were added, which were removed, and which existing id's normalized
-    metadata changed, followed by a full unified diff for exact inspection."""
-    expected = {
-        "schemaVersion": 1,
-        "logicalProvider": "openai-codex",
-        "catalogSource": "openai-codex",
-        "models": {
-            "old-model": {"cost": {"input": 1, "output": 2}},
-            "same-model": {"cost": {"input": 1, "output": 2}},
-        },
-    }
-    actual = {
-        "schemaVersion": 1,
-        "logicalProvider": "openai-codex",
-        "catalogSource": "openai-codex",
-        "models": {
-            "new-model": {"cost": {"input": 1, "output": 2}},
-            "same-model": {"cost": {"input": 1, "output": 3}},
-        },
-    }
-    message = _format_pi_catalog_diff("openai-codex", expected, actual)
-    assert "openai-codex catalog differs from committed golden" in message
-    assert "added IDs: ['new-model']" in message
-    assert "removed IDs: ['old-model']" in message
-    assert "changed IDs: ['same-model']" in message
-    assert "--- committed/openai-codex.json" in message
-    assert "+++ pinned/openai-codex.json" in message
+    return dict(zip(keys, json.loads(result.stdout)))
 
 
 @requires_node
 @requires_pi_ai_catalog
-def test_pinned_pi_catalog_matches_committed_goldens():
-    """Golden-snapshot ratchet: every pinned provider catalog (every chat model, not only the
-    ids MODEL_POLICY currently selects) must match its committed fixture under
-    tests/fixtures/pi_model_catalog/ exactly. A catalog add, remove, or policy-relevant
-    metadata change fails here with a provider-scoped diff instead of landing unnoticed —
-    acknowledging the change means editing the fixture, a reviewed source change, never an
-    automatic rewrite. Reports every differing provider in one run, not just the first."""
-    mismatches = []
-    for logical_provider in PROVIDER_DATA_FILES:
-        fixture_path = PI_MODEL_CATALOG_FIXTURE_DIR / f"{logical_provider}.json"
-        expected = json.loads(fixture_path.read_text(encoding="utf-8"))
-        actual = _pinned_catalog_snapshot(logical_provider)
-        if expected != actual:
-            mismatches.append(_format_pi_catalog_diff(logical_provider, expected, actual))
-    assert not mismatches, "\n\n".join(mismatches)
-
-    antigravity_expected = json.loads(
-        (PI_MODEL_CATALOG_FIXTURE_DIR / "antigravity.json").read_text(encoding="utf-8")
-    )
-    antigravity_actual = _pinned_catalog_snapshot("antigravity")
-    assert antigravity_expected["logicalProvider"] == "antigravity"
-    assert antigravity_actual["logicalProvider"] == "antigravity"
-    assert antigravity_expected["catalogSource"] == "google"
-    assert antigravity_actual["catalogSource"] == "google"
+def test_model_policy_ids_exist_in_pinned_catalog(model_policy_dump):
+    """Every configured selector — not just the first in each cell — matches a model in the
+    bundled Pi SDK's own catalog data, so a dead fallback cannot hide behind a live primary."""
+    assert _PI_AI_DATA_DIR is not None  # narrows for the type checker; requires_pi_ai_catalog already gates this
+    missing = [
+        f"MODEL_POLICY[{provider!r}][{tier!r}] selector {selector!r} matches nothing in the pinned catalog"
+        for (provider, tier, selector), model_id in _resolve_selectors(model_policy_dump["policy"]).items()
+        if model_id is None
+    ]
+    assert not missing, "\n".join(missing)
 
 
 _MODEL_POLICY_THINKING_DRIVER = """
@@ -2533,15 +2400,12 @@ def test_model_policy_thinking_levels_are_real_in_pinned_catalog(model_policy_du
     models_js = _PI_AI_DATA_DIR.parent.parent / "models.js"
     assert models_js.exists(), f"expected {models_js} alongside the pinned provider data"
 
+    resolved = _resolve_selectors(model_policy_dump["policy"])
     config: dict[str, list[str]] = {}
-    for provider, tiers in model_policy_dump["policy"].items():
-        data_path = str(_PI_AI_DATA_DIR / PROVIDER_DATA_FILES[provider])
-        ids = config.setdefault(data_path, [])
-        for cell in tiers.values():
-            models = cell["model"] if isinstance(cell["model"], list) else [cell["model"]]
-            for model_id in models:
-                if model_id not in ids:
-                    ids.append(model_id)
+    for (provider, _, _), model_id in resolved.items():
+        ids = config.setdefault(str(_PI_AI_DATA_DIR / PROVIDER_DATA_FILES[provider]), [])
+        if model_id is not None and model_id not in ids:
+            ids.append(model_id)
 
     import tempfile
 
@@ -2560,8 +2424,8 @@ def test_model_policy_thinking_levels_are_real_in_pinned_catalog(model_policy_du
     mismatches = []
     for provider, tiers in model_policy_dump["policy"].items():
         for tier, cell in tiers.items():
-            models = cell["model"] if isinstance(cell["model"], list) else [cell["model"]]
-            for model_id in models:
+            picked = [m for (p, t, _), m in resolved.items() if (p, t) == (provider, tier)]
+            for model_id in picked:
                 probe = probed.get(model_id)
                 if probe is None:
                     missing.append(f"{provider}.{tier}: {model_id!r} not resolved in the pinned catalog")

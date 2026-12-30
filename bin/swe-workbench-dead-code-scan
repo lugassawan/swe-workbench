@@ -17,6 +17,17 @@ below always runs so every candidate carries reference evidence):
   3. an in-process one-pass identifier index (the "grep" funnel) — never a
      subprocess per candidate.
 
+Java and Kotlin get a structural pass (types, direct members, Kotlin top-level
+functions) instead of line rules. Config, markup and template files (XML, YAML,
+JSON, HTML, …), `META-INF`, build, Groovy and Scala files are references only,
+seen by JVM definitions alone. JVM
+rows are not part of that pass; Java rows are rechecked only with `--jvm-verify`. Public API is a safe-keep only inside a published
+library (a publish marker in the module or an ancestor build file).
+
+`--jvm-verify` rechecks Java candidates through `swe-workbench-lsp jvm-refs`.
+Without it nothing from the scanned project is executed by jdtls; with it the
+project is imported, which runs its build scripts, so it is for trusted code.
+
 Determinism floor vs judgment: the script owns mechanism only — funnel
 selection, structural safe-keep detection (exports, CLI entry points, dynamic
 references), the `dead-code: keep <reason>` marker, and adjacent-comment
@@ -35,21 +46,26 @@ Each candidate row: {"symbol", "kind", "path", "line", "keep_class"
 (candidate|safe-keep|justified), "keep_reason", "note", "detected_by",
 "test_only", "diff_relation", "references": [{"path", "reason"}]} — the reason
 field is "test" (references are only attached to test-only rows; used symbols
-are omitted entirely). `diff_relation` is "" in repo mode; in diff mode it is
+are omitted entirely). With `--jvm-verify`, Java candidates jdtls answered for
+also carry "jvm_verified" (false: text-only); it is absent everywhere else,
+including when jdtls did not run. `diff_relation` is "" in repo mode; in diff mode it is
 "added" (the def sits on a `+` line) or "orphaned" (a candidate whose name
 appears on a deleted non-test line); rows with neither are not emitted.
 
 Exit 0 with a valid envelope even when candidates were found — findings are
 not failures. "partial" plus a warning reports degradation (file cap hit, LSP
 error mid-scan, native tool failure, a diff path not found under the root); designed fallbacks (tool absent) stay
-"ok". Non-zero exit means the scan could not run at all; stdout stays empty
+"ok", as does "unanalysed-source", which names what was not checked
+(unsupported languages, unparsed JVM files). Non-zero exit means the scan could not run at all; stdout stays empty
 and the diagnostic goes to stderr.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import configparser
+import functools
 import glob
 import json
 import os
@@ -71,10 +87,16 @@ except ImportError:  # Python < 3.11: pyproject.toml entry points go unmodeled
 SCHEMA = "swb.dead-code-scan/1"
 
 DEFAULT_MAX_FILES = 5000
+# JVM trees are file-per-class with far more config around them: at the base cap a
+# large Java monorepo is always truncated.
+DEFAULT_MAX_JVM_FILES = 50000
 # A diff-scoped scan keeps only watched-symbol membership per file, so memory no
 # longer grows with the file count and the cap can sit far higher.
 DEFAULT_MAX_SCOPED_FILES = 50000
 MAX_LSP_VERIFIES = 50
+# Above `jvm-refs`'s worst case: 180 s initialize, 600 s import, 180 s source paths,
+# 600 s querying, 360 s for the last anchor's two requests, 180 s shutdown.
+JDTLS_OUTER_SECONDS = 2400
 MARKER_NOTE_MAX = 300
 MAX_DECORATOR_SPAN = 30  # lines walked upward to find a multi-line decorator's opener
 
@@ -83,12 +105,43 @@ EXCLUDED_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "dist", "build", "out",
     ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     "target", "coverage", ".superpowers", ".rimba", ".claude", ".cache",
+    ".idea", ".gradle", ".vscode", ".settings",  # IDE and tool state lists class paths
 }
 
+JVM_EXTS = {".java", ".kt"}
 SOURCE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".go", ".rb", ".rs", ".sh", ".bash",
+    ".go", ".rb", ".rs", ".sh", ".bash", *JVM_EXTS,
 }
+# Source in languages the funnel cannot read: named, never silently passed.
+UNANALYSED_LANGUAGES = {
+    ".c": "C", ".h": "C/C++", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++", ".cs": "C#",
+    ".fs": "F#", ".m": "Objective-C", ".mm": "Objective-C", ".swift": "Swift", ".dart": "Dart",
+    ".php": "PHP", ".scala": "Scala", ".groovy": "Groovy", ".clj": "Clojure", ".ex": "Elixir",
+    ".exs": "Elixir", ".erl": "Erlang", ".hs": "Haskell", ".elm": "Elm", ".jl": "Julia", ".lua": "Lua",
+    ".r": "R", ".zig": "Zig", ".vue": "Vue", ".svelte": "Svelte", ".sol": "Solidity", ".ps1": "PowerShell",
+}
+# Never define anything; they keep JVM code alive (framework wiring, registrations).
+REFERENCE_ONLY_EXTS = {
+    ".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle", ".conf", ".json",
+    ".html", ".xhtml", ".jsp", ".jspx", ".ftl", ".ftlh", ".ftlx", ".vm", ".fxml", ".bpmn", ".tld", ".pro",
+    ".mustache", ".peb", ".jte", ".kte", ".tag", ".tagx", ".tpl", ".jelly", ".graphqls", ".drl",
+    ".jspf", ".jrxml", ".hbs", ".handlebars", ".zul", ".tf",
+}
+# Anything under META-INF (services, factories, …) and Play's `conf/routes`.
+META_INF_RE = re.compile(r"(?:^|/)(?:META-INF/.+|conf/(?:[\w-]+\.)?routes)$")
+# Kotlin and Groovy read `getName()`/`isName()`/`setName()` as `.name`.
+PROPERTY_ACCESS_RE = re.compile(r"\.\s*([a-z_]\w*)")
+# Names that are build output at any depth but ordinary package names (hexagonal
+# `port/out`) below a JVM source root.
+PACKAGE_SAFE_DIRS = {"out", "build", "target", "dist", "coverage"}
+JVM_SOURCE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:java|kotlin)/")
+# These mirror the package tree too, but may also hold bundled non-JVM code.
+JVM_PACKAGE_ROOT_RE = re.compile(r"(?:^|/)src/[^/]+/(?:resources|groovy|scala)/")
+# `src/com/…` and `java/com/…`: no source set, but the package tree starts here.
+JVM_FLAT_ROOT_RE = re.compile(r"(?:^|/)(?:src|java|kotlin)/(?:com|org|net|io)/")
+JVM_SOURCE_SET_RE = re.compile(r"(?:^|/)src/([^/]+)/(?:java|kotlin|groovy|scala|resources)/")
+JVM_TEST_FALLBACK_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:Test|Tests|TestCase|IT)\.(?:java|kt|kts|groovy|scala)$")
 
 # Manifests walked alongside sources: they declare entry points the text index
 # can never see referenced.
@@ -100,7 +153,8 @@ TEST_PATH_RE = re.compile(
 )
 
 IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
-MARKER_RE = re.compile(r"dead-code:\s*keep\s+(.+?)\s*$")
+JVM_IDENT_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*")  # `class Éclair` is one name
+MARKER_RE = re.compile(r"dead-code:\s*keep\s+(\S.*)")  # no `\s*$` tail: it backtracks quadratically
 DUNDER_RE = re.compile(r"^__\w+__$")
 RUST_PUB_RE = re.compile(r"pub\s")  # bare `pub` only — pub(crate)/pub(super) are not external API
 # `#[`/`#![` is a Rust attribute, not a comment.
@@ -163,7 +217,8 @@ def _warning(code: str, message: str) -> dict:
 
 
 class DefHit:
-    __slots__ = ("name", "kind", "path", "line", "exported", "marker_reason", "note", "registered", "self_used")
+    __slots__ = ("name", "kind", "path", "line", "exported", "marker_reason", "note", "registered", "self_used",
+                 "structural_keep")
 
     def __init__(
         self, name, kind, path, line, exported=False, marker_reason=None, note="", registered=False, self_used=False
@@ -177,10 +232,11 @@ class DefHit:
         self.note = note
         self.registered = registered
         self.self_used = self_used  # named on another non-declaration line of its own file
+        self.structural_keep = ""  # JVM keep reason, computed at parse time: diff mode trims idents later
 
 
 class FileRecord:
-    __slots__ = ("relpath", "idents", "dynamic", "defs", "all_names")
+    __slots__ = ("relpath", "idents", "dynamic", "defs", "all_names", "unparsed")
 
     def __init__(self, relpath):
         self.relpath = relpath
@@ -188,6 +244,7 @@ class FileRecord:
         self.dynamic: set[str] = set()
         self.defs: list[DefHit] = []
         self.all_names: set[str] = set()
+        self.unparsed = False  # JVM file whose structure could not be followed
 
 
 def _comment_text_above(lines: list[str], idx: int, comment_prefixes: tuple[str, ...]) -> str:
@@ -291,15 +348,472 @@ def _read_source(path: Path) -> str:
     return path.read_bytes().decode("utf-8", errors="replace")
 
 
+# ── JVM structural pass (Java, Kotlin) ─────────────────────────────────────
+#
+# Line rules cannot tell `return find(id);` from an interface method, so JVM
+# files get a brace-tracking token walk: types, direct members of type bodies,
+# and Kotlin top-level functions. Constructors and enum constants are skipped.
+
+# Scanned files are untrusted, so lexing must stay linear: each alternation has
+# one way to match a character, and closing quotes are optional, because a literal
+# that can fail makes every later opener rescan the same tail. Template
+# expressions are bounded for the same reason; a longer one ends the literal and
+# the file at worst reports as unparsed.
+_JVM_STRING = r'"(?:\\[^\n]|[^"\\\n])*"?'
+_KOTLIN_QUOTED = r'"(?:\\[^\n]|[^"\\\n]){0,100}"'
+_KOTLIN_BRACES = rf'(?:[^{{}}"\n]|{_KOTLIN_QUOTED}|\{{(?:[^{{}}"\n]|{_KOTLIN_QUOTED}){{0,100}}\}}){{0,100}}'
+_KOTLIN_STRING = rf'"(?:\\[^\n]|\$\{{{_KOTLIN_BRACES}\}}|\$(?!\{{)|[^"\\\n$])*"?'
+_JVM_CHAR = r"'(?:\\u+[0-9a-fA-F]{4}|\\[0-7]{1,3}|\\[^u\n]|[^'\\\n])'"
+# One level of nesting; the inner comment stops at another `/*` to stay linear.
+_KOTLIN_COMMENT = r"/\*(?:/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|.)*?(?:\*/|\Z)"
+
+
+def _jvm_lexer(block_comment: str, text_block: str, string: str) -> re.Pattern:
+    return re.compile(
+        rf"(?P<comment>//[^\n]*|{block_comment})|(?P<literal>{text_block}|{string}|{_JVM_CHAR}|`[^`\n]*`)",
+        re.DOTALL,
+    )
+
+
+JVM_LEXERS = {
+    ".java": _jvm_lexer(r"/\*.*?(?:\*/|\Z)", r'"""(?:\\(?:.|\Z)|[^\\])*?(?:"""|\Z)', _JVM_STRING),
+    # Kotlin block comments nest, and raw strings take no escapes.
+    ".kt": _jvm_lexer(_KOTLIN_COMMENT, r'""".*?(?:"""(?!")|\Z)', _KOTLIN_STRING),
+}
+# A repeated group costs `re` hundreds of bytes per character, so a huge file
+# could exhaust memory: past this it is reported as unparsed instead.
+JVM_MAX_PARSE_CHARS = 1_000_000
+JVM_TOKEN_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*|::|->|\S")
+JVM_TYPE_WORDS = {".java": {"class", "interface", "enum", "record"}, ".kt": {"class", "interface", "object"}}
+JVM_MODIFIERS = {
+    "public", "protected", "private", "static", "final", "abstract", "synchronized",
+    "native", "default", "strictfp", "sealed", "new", "return", "throw",
+}
+# Annotations that describe a declaration without handing it to a framework.
+# Parameter annotations that make a container call the method.
+CONTAINER_PARAMETER_ANNOTATIONS = {"Observes", "ObservesAsync", "Disposes"}
+JVM_NON_REGISTERING = {
+    "Deprecated", "SuppressWarnings", "Suppress", "Nullable", "NotNull", "NonNull", "Nonnull",
+    "Override", "FunctionalInterface", "SafeVarargs", "CheckReturnValue", "VisibleForTesting",
+    "JvmStatic", "JvmOverloads", "JvmField", "Throws",
+}
+SERIALIZATION_HOOKS = {"readObject", "writeObject", "readResolve", "writeReplace", "readObjectNoData"}
+ACCESSOR_RE = re.compile(r"^(get|is|set)[A-Z_$]")
+MAX_PARAMETER_TOKENS = 200
+# Called by the JDK or a common interface, usually without the name appearing.
+JDK_CALLBACKS = {
+    "toString", "hashCode", "equals", "compareTo", "compare", "run", "call", "close", "iterator",
+    "next", "hasNext", "apply", "accept", "get", "test", "clone", "finalize", "premain", "agentmain",
+}
+# Found by naming convention: Spring Data fragments and Flyway Java migrations.
+CONVENTION_TYPE_RE = re.compile(r"Impl$|^[VR]\d*(?:_\d+)*__")
+# `fun` is for `fun interface`; a plain `fun` is handled before this set is read.
+KOTLIN_MODIFIERS = {
+    "public", "private", "protected", "internal", "open", "final", "abstract", "sealed", "override",
+    "operator", "data", "enum", "annotation", "value", "inline", "suspend", "tailrec", "external",
+    "infix", "lateinit", "fun", "const", "expect", "actual", "inner", "companion", "noinline", "crossinline",
+}
+
+
+def _blank(match: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+class _Scope:
+    __slots__ = ("kind", "name", "hit", "constants", "annotations", "keeps", "has_params")
+
+    def __init__(self, kind: str, name: str = "", hit: DefHit | None = None, constants: bool = False):
+        self.kind = kind  # "file", "type", or "block" (a body whose declarations are locals)
+        self.name = name
+        self.hit = hit
+        self.constants = constants  # still inside an enum's constant list
+        self.annotations: set[str] = set()  # on the type that opened this body
+        self.has_params = False  # a Kotlin primary parameter list has opened
+        self.keeps = False  # holds `main` or something a framework registers
+
+
+class _JvmWalk:
+    """One pass over the blanked tokens. `run` returns False when braces or
+    parentheses do not balance: nothing it collected can then be trusted."""
+
+    def __init__(self, ext: str, rel: str, code: str):
+        self.ext = ext
+        self.rel = rel
+        matches = list(JVM_TOKEN_RE.finditer(code))
+        self.tokens = [m.group(0) for m in matches]
+        self.offsets = [m.start() for m in matches]
+        self.newlines = [m.start() for m in re.finditer("\n", code)]
+        self.stack = [_Scope("file")]
+        self.paren = self.braces = 0
+        self.pending: _Scope | None = None  # a type header waiting for its `{`
+        self.interfaces: set[DefHit] = set()
+        self.index = 0
+        self.defs: list[tuple[DefHit, int]] = []  # (hit, line of its first annotation or token)
+        self.spans: dict[DefHit, tuple[int, int]] = {}  # type → offsets of its declaration and `}`
+        self.name_offsets: dict[str, set[int]] = {}  # name → where it is declared
+        self.last_method: DefHit | None = None
+        self._reset()
+
+    def _reset(self) -> None:
+        self.annotations: list[str] = []
+        self.registering = False  # a flag: `_field` asks at every `=` and `,`
+        self.modifiers: set[str] = set()
+        self.start: int | None = None
+        self.assigned = False
+
+    def _line(self, i: int) -> int:
+        return bisect.bisect_left(self.newlines, self.offsets[i]) + 1
+
+    def _at(self, i: int) -> str:
+        return self.tokens[i] if 0 <= i < len(self.tokens) else ""
+
+    def run(self) -> bool:
+        i = 0
+        while i < len(self.tokens):
+            i = self._step(i)
+            if self.paren < 0 or self.braces < 0:
+                return False
+        return self.paren == 0 and self.braces == 0
+
+    def _step(self, i: int) -> int:
+        """Consume the token(s) at i and return the next index."""
+        tok = self.tokens[i]
+        self.index = i
+        if tok in ("(", "["):
+            pending = self.pending
+            if tok == "(" and not self.paren and pending and self._at(i - 1) in (pending.name, ">", "constructor"):
+                pending.has_params = True
+            self.paren += 1
+        elif tok in (")", "]"):
+            self.paren -= 1
+        elif tok in ("{", "}"):
+            self._brace(tok)
+        elif self.stack[-1].kind == "block":
+            pass
+        elif tok == "@" and self._at(i + 1) != "interface":
+            return self._annotation(i)
+        elif not self.paren:
+            return self._declaration(i)
+        return i + 1
+
+    def _brace(self, tok: str) -> None:
+        self.braces += 1 if tok == "{" else -1
+        if self.paren:  # annotation array or lambda argument: opens no scope
+            return
+        if tok == "{":
+            self.stack.append(self.pending or _Scope("block"))
+            self.pending = None
+        elif len(self.stack) > 1:
+            self._close(self.stack.pop())
+        self._reset()
+
+    def _close(self, scope: _Scope) -> None:
+        """Settle what needs the whole body: a member can keep its type."""
+        if scope.hit is not None:
+            start, _ = self.spans[scope.hit]
+            self.spans[scope.hit] = (start, self.offsets[self.index])
+            if scope.keeps and not scope.hit.structural_keep:
+                scope.hit.structural_keep = "declares main or a registered member"
+        self.stack[-1].keeps |= scope.keeps
+
+    def _field(self) -> None:
+        if self.stack[-1].kind == "type":
+            self.stack[-1].keeps |= self._registers()
+
+    def _is_accessor(self, name: str, i: int) -> bool:
+        """`getX()` / `isX()` with no parameter, `setX(value)` with one: templates,
+        XML and binders name the property, never the method."""
+        accessor = ACCESSOR_RE.match(name)
+        if not accessor or self._at(i + 1) != "(":
+            return False
+        empty = self._at(i + 2) == ")"
+        if accessor.group(1) != "set":
+            return empty
+        depth = angle = 0
+        # Bounded: no input can turn one scan per setter into a quadratic one.
+        for j in range(i + 1, min(len(self.tokens), i + 1 + MAX_PARAMETER_TOKENS)):
+            tok = self.tokens[j]
+            depth += (tok in ("(", "[")) - (tok in (")", "]"))  # as `_step` counts, or this overruns
+            angle += (tok == "<") - (tok == ">")
+            if not depth:
+                break
+            if tok == "," and depth == 1 and not angle:
+                return False
+        return not empty  # past the bound, keeping is the safe answer
+
+    def _annotation(self, i: int) -> int:
+        j = i + 1
+        if self.start is None:
+            self.start = i
+        if self._at(j + 1) == ":":  # Kotlin use-site target (`@get:Name`, `@file:Name`)
+            if self._at(j) == "file":
+                return j + 2
+            j += 2
+        if self._at(j) == "[":
+            return j
+        while self._at(j + 1) == ".":
+            j += 2
+        name = self._at(j)
+        if not name.replace("$", "_").isidentifier():
+            return j  # not a name: `_step` must still see it, or bracket counts drift
+        if not self.paren:
+            self.annotations.append(name)
+            self.registering |= name not in JVM_NON_REGISTERING
+        elif name in CONTAINER_PARAMETER_ANNOTATIONS and self.last_method:
+            self.last_method.registered = self.stack[-1].keeps = True
+        elif self.pending and self.pending.hit and name not in JVM_NON_REGISTERING:
+            self.pending.hit.registered = True  # injected or bound constructor parameters
+        return j + 1
+
+    def _declaration(self, i: int) -> int:
+        tok, scope = self.tokens[i], self.stack[-1]
+        if self.start is None:
+            self.start = i
+        if tok in (";", "=", ",") and self.ext == ".java" and not scope.constants:
+            self._field()
+        if tok == ";":
+            scope.constants = False
+            self.pending = None
+            self._reset()
+        elif tok == "=":
+            if self.ext == ".kt":
+                self._reset()  # no `;`: the value must not start the next declaration
+            else:
+                self.assigned = True
+        elif tok in JVM_TYPE_WORDS[self.ext] and self._at(i - 1) not in (".", "::"):
+            return self._type(i)
+        elif self.ext == ".kt":
+            return self._kotlin(i)
+        elif tok == scope.name and self._at(i + 1) == "(" and self._registers():
+            scope.keeps = True  # annotated constructor, as the Kotlin path does
+        elif self._is_java_method(i):
+            hit = self._emit(tok, "method", i)
+            if not hit.structural_keep and self._is_accessor(tok, i):
+                hit.structural_keep = "bean accessor"
+            self._reset()
+        elif tok.isidentifier() and "." not in (self._at(i - 1), self._at(i + 1)):  # not `com.acme.internal.T`
+            self.modifiers.add(tok)
+        return i + 1
+
+    def _is_java_method(self, i: int) -> bool:
+        tok, previous, scope = self.tokens[i], self._at(i - 1), self.stack[-1]
+        if scope.kind != "type" or scope.constants or self.assigned or self._at(i + 1) != "(":
+            return False
+        if tok == scope.name or not tok.replace("$", "_").isidentifier():
+            return False
+        # A return type precedes a method name; a constructor or a call has none.
+        return previous in (">", "]", "?") or (
+            previous.replace("$", "_").isidentifier() and previous not in JVM_MODIFIERS
+        )
+
+    def _type(self, i: int) -> int:
+        word, name = self.tokens[i], self._at(i + 1)
+        if self.ext == ".java" and word == "record" and self._at(i + 2) not in ("(", "<"):
+            return i + 1  # `record` is only contextually a keyword
+        annotation_type = word == "interface" and self._at(i - 1) == "@"
+        companion = word == "object" and self._at(i - 1) == "companion"
+        if companion and not name.isidentifier():
+            self.pending = _Scope("type")
+            self._reset()
+            return i + 1
+        if not name.replace("$", "_").isidentifier():
+            return i + 1  # anonymous `object : Type`
+        hit = self._emit(name, "class", i + 1)
+        if word == "interface":
+            self.interfaces.add(hit)
+        if companion:
+            hit.structural_keep = "named companion object"
+        is_enum = word == "enum" or "enum" in self.modifiers
+        self.pending = _Scope("type", name, hit, constants=is_enum and self.ext == ".java")
+        self.pending.annotations = set(self.annotations)
+        if annotation_type:
+            self.pending.annotations.add("@interface")
+        self._reset()
+        return i + 2
+
+    def _kotlin(self, i: int) -> int:
+        tok = self.tokens[i]
+        if tok == "fun" and self._at(i + 1) != "interface":
+            return self._kotlin_function(i)
+        if tok in ("val", "var", "typealias", "init", "import", "package"):
+            if tok in ("val", "var"):
+                self._field()
+            self.pending = None
+            self._reset()
+        elif tok == "constructor":
+            if self.pending and self.pending.has_params and not self.paren:
+                self.pending = None  # a secondary constructor, after a nested class with no body
+            if self.pending and self.pending.hit:
+                self.pending.hit.registered |= self._registers()  # `@Inject constructor`
+            self._reset()
+        elif tok in KOTLIN_MODIFIERS and self._at(i - 1) != ".":
+            self.modifiers.add(tok)
+        else:  # any other token ends what could prefix a declaration
+            self._reset()
+        return i + 1
+
+    def _kotlin_function(self, i: int) -> int:
+        """`fun <T> Receiver<T>.name(`: the name is the last identifier at angle
+        depth 0 before the parameter list."""
+        j, depth, name_at = i + 1, 0, None
+        while j < len(self.tokens) and not (depth <= 0 and self.tokens[j] in ("(", "{", "}", "=")):
+            if self.tokens[j] == "<":
+                depth += 1
+            elif self.tokens[j] == ">":
+                depth -= 1
+            elif depth == 0 and self.tokens[j].isidentifier():
+                name_at = j
+            j += 1
+        self.pending = None
+        if name_at is not None and self._at(j) == "(":
+            kind = "method" if self.stack[-1].kind == "type" else "function"
+            hit = self._emit(self.tokens[name_at], kind, name_at)
+            if kind == "method" and not hit.structural_keep and self._is_accessor(hit.name, name_at):
+                hit.structural_keep = "bean accessor"
+        self._reset()
+        return j
+
+    def _registers(self) -> bool:
+        return self.registering
+
+    def _emit(self, name: str, kind: str, i: int) -> DefHit:
+        hit = DefHit(name, kind, self.rel, self._line(i), registered=self._registers())
+        if kind == "method":
+            self.last_method = hit
+        start = self.start if self.start is not None else i
+        self.defs.append((hit, self._line(start)))
+        self.name_offsets.setdefault(name, set()).add(self.offsets[i])
+        scope = self.stack[-1]
+        interface_member = scope.hit is not None and scope.hit in self.interfaces
+        hidden = self.modifiers & {"private", "internal"}
+        public = self.ext == ".kt" or interface_member or self.modifiers & {"public", "protected"}
+        hit.exported = bool(public) and not hidden  # narrowed to published libraries before classifying
+        if "Override" in self.annotations or self.modifiers & {"override", "operator"}:
+            hit.structural_keep = "override or operator convention"
+        elif kind == "method" and name in SERIALIZATION_HOOKS:
+            hit.structural_keep = "serialization hook"
+        elif kind == "method" and name in JDK_CALLBACKS:
+            hit.structural_keep = "JDK or interface callback"
+        elif kind == "method" and "@interface" in scope.annotations:
+            hit.structural_keep = "annotation member"
+        elif kind == "method" and "Mapper" in scope.annotations:
+            hit.structural_keep = "called by a generated mapper"
+        elif kind == "method" and "RepositoryRestResource" in scope.annotations:
+            hit.structural_keep = "served over HTTP by Spring Data REST"
+        elif kind == "class" and (
+            CONVENTION_TYPE_RE.search(name) or (name.endswith("Builder") and "Builder" in scope.annotations)
+        ):
+            hit.structural_keep = "found by naming convention"
+        if scope.kind == "type":
+            scope.keeps |= name == "main" or hit.registered
+        if kind == "class":
+            self.spans[hit] = (self.offsets[start], self.offsets[i])
+        return hit
+
+
+# Regenerating restores anything removed from these, so they are never offered.
+GENERATED_HEADER_RE = re.compile(
+    r"DO NOT EDIT|Generated by|@generated|Autogenerated|Generated from .{0,200} by ANTLR", re.IGNORECASE
+)
+
+
+def _jvm_origin(rel: str, text: str) -> str:
+    """Why a whole JVM file is not the project's to edit, else ''."""
+    source_root = JVM_SOURCE_ROOT_RE.search(rel)  # below one, `vendor` is just a package
+    above = rel[: source_root.start()] if source_root else posixpath.dirname(rel)
+    if "vendor" in above.split("/"):
+        return "vendored code"
+    header, in_block = [], False
+    for line in text[:2000].split("\n"):  # only the comment block above the code
+        stripped = line.strip()
+        if not in_block and stripped and not stripped.startswith(("//", "/*", "*")):
+            break
+        header.append(line)
+        if in_block or stripped.startswith("/*"):  # inner lines need no leading `*`
+            in_block = "*/" not in (stripped if in_block else stripped[2:])
+    return "generated code" if GENERATED_HEADER_RE.search("\n".join(header)) else ""
+
+
+def _jvm_defs(ext: str, rel: str, text: str, lines: list[str]) -> list[DefHit] | None:
+    """Definitions of one Java or Kotlin file; None when it does not balance or
+    is too large to lex."""
+    if len(text) > JVM_MAX_PARSE_CHARS:
+        return None
+    lexer = JVM_LEXERS[ext]
+    code = lexer.sub(_blank, text)
+    walk = _JvmWalk(ext, rel, code)
+    if not walk.run():
+        return None
+    # Strings stay: a name quoted in this file (`@MethodSource`) is still a use.
+    uses: dict[str, list[int]] = {name: [] for name in walk.name_offsets}
+    for m in JVM_IDENT_RE.finditer(lexer.sub(lambda m: _blank(m) if m.group("comment") else m.group(0), text)):
+        token = m.group(0)
+        for name in {token, *token.split("$")} if "$" in token else (token,):  # Kotlin `"a/$Tag"`
+            if name in uses:
+                uses[name].append(m.start())
+    # Same-name overload declarations are not calls.
+    called = {name for name, ats in uses.items() if any(at not in walk.name_offsets[name] for at in ats)}
+    # Only comment-only lines make a note: `/**/class A {}` is code.
+    above = ["" if blanked.strip() else line for line, blanked in zip(lines, code.split("\n"))]
+    notes: dict[int, str] = {}
+    markers: dict[int, re.Match | None] = {}
+    for hit, top in walk.defs:
+        for at in {top, hit.line}:  # a comment may sit above or below the annotations
+            if at not in notes:
+                notes[at] = _comment_text_above(above, at, ("//", "/*", "*"))
+        hit.note = " ".join(notes[at] for at in sorted({top, hit.line}) if notes[at])[:MARKER_NOTE_MAX]
+        if hit.line not in markers:
+            markers[hit.line] = MARKER_RE.search(lines[hit.line - 1])
+        marker = MARKER_RE.search(hit.note) or markers[hit.line]
+        if marker:
+            hit.marker_reason = marker.group(1).strip()
+        if hit.kind == "class":  # a type's own body (constructor, logger) does not make it used
+            start, end = walk.spans[hit]
+            ats = uses[hit.name]  # ascending, so the ends tell whether any use is outside
+            hit.self_used = bool(ats) and (ats[0] < start or ats[-1] > end)
+        else:
+            hit.self_used = hit.name in called
+    return [hit for hit, _ in walk.defs]
+
+
+@functools.lru_cache(maxsize=None)  # asked once per (definition, referencing file)
+def _is_reference_only(rel: str) -> bool:
+    if posixpath.basename(rel) in MANIFEST_NAMES:
+        return False
+    ext = posixpath.splitext(rel)[1].lower()
+    # Source under META-INF (WebJar `resources/*.js`) still defines things.
+    return ext in REFERENCE_ONLY_EXTS or (ext not in SOURCE_EXTS and META_INF_RE.search(rel) is not None)
+
+
+def _idents(ext: str, text: str) -> set[str]:
+    """The names a file mentions: the one harvester for full parses, the scoped
+    walk and diff bodies, so they can never disagree about what a use is."""
+    jvm_side = ext in JVM_EXTS or ext not in SOURCE_EXTS
+    idents = set((JVM_IDENT_RE if jvm_side else IDENT_RE).findall(text))
+    if jvm_side:  # binary names: `Outer$Inner`
+        idents.update(part for name in list(idents) if "$" in name for part in name.split("$") if part)
+    if ext in (".kt", ".kts", ".groovy"):
+        for name in set(PROPERTY_ACCESS_RE.findall(text)):
+            suffix = name[0].upper() + name[1:]
+            idents.update((f"get{suffix}", f"is{suffix}", f"set{suffix}"))
+    return idents
+
+
 def parse_file(root: Path, path: Path) -> FileRecord | None:
-    ext = _source_ext(path)
-    if not ext:
+    rel = path.relative_to(root).as_posix()
+    reference = _is_reference_only(rel)
+    ext = path.suffix.lower() if reference else _source_ext(path)
+    if not ext and not reference:
         return None
     try:
         text = _read_source(path)
     except OSError:
         return None
-    return parse_text(path.relative_to(root).as_posix(), ext, text)
+    if not reference:
+        return parse_text(rel, ext, text)
+    record = FileRecord(rel)
+    record.idents = _idents(ext, text)
+    return record
 
 
 def parse_text(rel: str, ext: str, text: str) -> FileRecord:
@@ -309,18 +823,31 @@ def parse_text(rel: str, ext: str, text: str) -> FileRecord:
     if lines[-1] == "":
         lines.pop()
     record = FileRecord(rel)
+    jvm = ext in JVM_EXTS
 
+    record.idents = _idents(ext, text)
     line_idents_by_line: list[set[str]] = []
     use_lines: dict[str, int] = {}  # identifier → count of non-declaration lines naming it
     for no, line in enumerate(lines, start=1):
         line_idents = set(IDENT_RE.findall(line))
         line_idents_by_line.append(line_idents)
-        record.idents.update(line_idents)
         if not _is_declaration_only(line):
             for ident in line_idents:
                 use_lines[ident] = use_lines.get(ident, 0) + 1
-        if DYNAMIC_CALL_RE.search(line):
+        # `require(` and `send(` are everyday Kotlin, not dynamic dispatch.
+        if not jvm and DYNAMIC_CALL_RE.search(line):
             record.dynamic.update(QUOTED_IDENT_RE.findall(line))
+
+    if jvm:
+        defs = _jvm_defs(ext, rel, text, lines)
+        record.unparsed = defs is None
+        record.defs = defs or []
+        origin = _jvm_origin(rel, text)
+        if origin:
+            for hit in record.defs:
+                hit.structural_keep = origin
+                hit.exported = False  # the origin is the reason, library or not
+        return record
 
     rules = DEF_RULES.get(ext, [])
     if ext in {".py", ".pyi", ".rb", ".sh", ".bash"}:
@@ -384,28 +911,93 @@ def _readable_inside(path: Path, real_root: Path) -> bool:
         return False
 
 
-def walk_files(root: Path, max_files: int, warnings: list) -> list[Path]:
+def _is_excluded(rel: str, is_dir: bool = False) -> bool:
+    """Whether a root-relative path lies under a directory that is never scanned."""
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        if part not in EXCLUDED_DIRS:
+            continue
+        if part in PACKAGE_SAFE_DIRS:
+            above = "/".join(parts[:i]) + "/"
+            if JVM_SOURCE_ROOT_RE.search(above) or JVM_FLAT_ROOT_RE.search(above):
+                continue
+            if JVM_PACKAGE_ROOT_RE.search(above) and (is_dir or _is_reference_only(rel)):
+                continue
+        return True
+    return False
+
+
+def _is_test_path(rel: str) -> bool:
+    """For JVM layouts the source set decides (`integrationTest`, `testFixtures`,
+    `androidTest`); elsewhere JVM files go by directory or `*Test`/`*IT`, so a
+    production package named `spec` is not a test."""
+    jvm_side = rel.endswith((".java", ".kt", ".kts", ".groovy", ".scala")) or _is_reference_only(rel)
+    source_set = JVM_SOURCE_SET_RE.search(rel) if jvm_side else None
+    if source_set:
+        name = source_set.group(1)
+        return name == "it" or name.startswith("test") or name.lower().endswith(("test", "tests"))
+    if rel.endswith((".java", ".kt", ".kts", ".groovy", ".scala")):
+        return JVM_TEST_FALLBACK_RE.search(rel) is not None
+    return TEST_PATH_RE.search(rel) is not None
+
+
+def walk_files(root: Path, max_files: int | None, warnings: list, unanalysed: set[str] | None = None) -> list[Path]:
+    """Sources, manifests and reference-only files under `root`. Each family has
+    its own cap, so JVM and reference files never displace another language's.
+    Reference-only files are dropped when there is no JVM source to keep alive."""
     files: list[Path] = []
-    capped = False
+    references: list[Path] = []
+    counts = {"base": 0, "jvm": 0, "reference": 0}
+    caps = {family: max_files if max_files is not None else DEFAULT_MAX_JVM_FILES for family in counts}
+    if max_files is None:
+        caps["base"] = DEFAULT_MAX_FILES
     real_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+        below = Path(dirpath).relative_to(root).as_posix()
+        below = "" if below == "." else below + "/"
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded(below + d, is_dir=True))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             suffix = path.suffix.lower()
-            # Vet before _source_ext, which opens extensionless files for their shebang.
-            if (name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix) and not _readable_inside(path, real_root):
+            if unanalysed is not None and suffix in UNANALYSED_LANGUAGES:
+                unanalysed.add(UNANALYSED_LANGUAGES[suffix])
+            reference = _is_reference_only(below + name)
+            bucket = "reference" if reference else "jvm" if suffix in JVM_EXTS else "base"
+            if counts[bucket] >= caps[bucket] or (below and not reference and _is_excluded(below[:-1])):
                 continue
-            if name in MANIFEST_NAMES or _source_ext(path):
+            # Vet before _source_ext, which opens extensionless files for their shebang.
+            candidate = reference or name in MANIFEST_NAMES or suffix in SOURCE_EXTS or not suffix
+            if candidate and not _readable_inside(path, real_root):
+                continue
+            if reference:
+                references.append(path)
+            elif name in MANIFEST_NAMES or _source_ext(path):
                 files.append(path)
-                if len(files) >= max_files:
-                    capped = True
-                    break
-        if capped:
+            else:
+                continue
+            counts[bucket] += 1
+        if all(counts[family] >= caps[family] for family in counts):
             break
-    if capped:
-        warnings.append(_warning("file-cap", f"file cap {max_files} reached; scan truncated"))
-    return files
+    if not counts["jvm"]:
+        counts["reference"], references = 0, []
+    reached = sorted({caps[family] for family in counts if counts[family] >= caps[family]})
+    if reached:
+        warnings.append(_warning("file-cap", f"file cap {reached[0]} reached; scan truncated"))
+    return files + references
+
+
+def _warn_unanalysed(languages: set[str], records: list[FileRecord], warnings: list) -> None:
+    """Say what a clean result does not cover. Designed coverage limits are not
+    degradation, so the status stays "ok"."""
+    parts = []
+    if languages:
+        parts.append(f"unsupported language(s): {', '.join(sorted(languages))}")
+    unparsed = sorted(r.relpath for r in records if r.unparsed)
+    if unparsed:
+        shown = ", ".join(unparsed[:5]) + (f" (+{len(unparsed) - 5} more)" if len(unparsed) > 5 else "")
+        parts.append(f"{len(unparsed)} JVM file(s) unparsed (unbalanced braces, or too large): {shown}")
+    if parts:
+        warnings.append(_warning("unanalysed-source", f"not checked for dead code — {'; '.join(parts)}"))
 
 
 class EntryPoints:
@@ -519,6 +1111,109 @@ def collect_entry_points(root: Path, files: list[Path]) -> EntryPoints:
     return entries
 
 
+# ── Published JVM libraries ────────────────────────────────────────────────
+#
+# Unused `public` API is a finding in an application and intended surface in a
+# published library. Build files are matched by regex: POMs are untrusted input,
+# so no XML parser. `java-library` alone is not a publish marker.
+
+BUILD_FILE_NAMES = ("pom.xml", "build.gradle", "build.gradle.kts")
+XML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# Strings are matched first and kept: `"**/*.kt"` does not open a comment.
+GRADLE_COMMENT_RE = re.compile(
+    r"""("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?)|/\*.*?(?:\*/|\Z)|//[^\n]*""",
+    re.DOTALL,
+)
+PUBLISH_MARKER_RE = re.compile(
+    r"maven[-.]publish|mavenPublish|<distributionManagement\b|central-publishing-maven-plugin"
+    r"|nexus-staging-maven-plugin|nexus[-.]publish|com\.gradle\.plugin-publish"
+    r"|alias\(\s*libs\.plugins\.[\w.]*(?i:publish)"
+)
+APPLICATION_MARKER_RE = re.compile(
+    r"<artifactId>\s*spring-boot-maven-plugin|<packaging>\s*war\s*<"
+    r"|(?:\bid\b\s*(?:\(\s*)?|\bplugin\s*[:=]\s*)[\"'](?:org\.springframework\.boot|application|war)[\"']"
+    r"|^[ \t]*(?:`application`|application|war)[ \t\r]*$|^[ \t]*application\s*\{",
+    re.MULTILINE,
+)
+
+
+CATALOG_ALIAS_RE = re.compile(r"alias\(\s*libs\.plugins\.([\w.]*)")
+
+
+BOOT_JAR_DISABLED_RE = re.compile(r"bootJar\b[^}]{0,80}\benabled\b\s*(?:=\s*)?false")
+
+
+def _is_application(build: str) -> bool:
+    if BOOT_JAR_DISABLED_RE.search(build):  # a starter library applying the Boot plugin
+        build = build.replace("org.springframework.boot", "")
+    if APPLICATION_MARKER_RE.search(build):
+        return True
+    for alias in CATALOG_ALIAS_RE.findall(build):
+        at = alias.find("spring")
+        if at >= 0 and "boot" in alias[at:]:
+            return True
+    return False
+
+
+def _build_text(path: Path, real_root: Path) -> str:
+    # Resolved, not just lstat'ed: a symlinked parent (`buildSrc`) can leave the root.
+    if not _readable_inside(path, real_root) or not path.resolve().is_relative_to(real_root):
+        return ""
+    try:
+        text = _read_source(path)
+        if len(text) > JVM_MAX_PARSE_CHARS:
+            return "maven-publish"  # too big to lex safely: assume a library, which only keeps more
+        if path.suffix == ".xml":
+            text = XML_COMMENT_RE.sub("", text)
+        else:
+            text = GRADLE_COMMENT_RE.sub(lambda m: m.group(1) or "", text)
+    except OSError:
+        return ""
+    return "\n".join(line for line in text.split("\n") if "apply false" not in line)
+
+
+def _is_shared_build_logic(rel: Path) -> bool:
+    """Convention plugins, and scripts that modules `apply from`."""
+    if {"buildSrc", "build-logic"}.intersection(rel.parts):
+        return rel.suffix in (".gradle", ".kts", ".kt", ".groovy", ".java")
+    return rel.name.endswith((".gradle", ".gradle.kts")) and rel.name not in (*BUILD_FILE_NAMES, "settings.gradle", "settings.gradle.kts")
+
+
+def _apply_library_exports(root: Path, records: list[FileRecord], walked: list[Path]) -> None:
+    """Keep `exported` on JVM definitions only inside a published library: a
+    publish marker in the module or an ancestor build file, unless the module
+    itself is marked as an application."""
+    jvm = [r for r in records if _is_jvm(r.relpath) and any(h.exported for h in r.defs)]
+    if not jvm:
+        return
+    real_root = root.resolve()
+    cache: dict[str, tuple[bool, bool]] = {}
+
+    def markers(directory: str) -> tuple[bool, bool]:  # (application, publishes), once per directory
+        if directory not in cache:
+            text = "\n".join(_build_text(root / directory / n, real_root) for n in BUILD_FILE_NAMES)
+            applies = any(name in text for name in publish_scripts)  # `apply from:`
+            cache[directory] = (_is_application(text), applies or PUBLISH_MARKER_RE.search(text) is not None)
+        return cache[directory]
+
+    shared = [  # never follows a symlinked directory, and is capped
+        (path.relative_to(root), PUBLISH_MARKER_RE.search(_build_text(path, real_root)) is not None)
+        for path in walked
+        if _is_shared_build_logic(path.relative_to(root))
+    ]
+    conventions = {"buildSrc", "build-logic"}
+    convention_publishes = any(publishes and conventions.intersection(rel.parts) for rel, publishes in shared)
+    publish_scripts = {rel.name for rel, publishes in shared if publishes and not conventions.intersection(rel.parts)}
+    for record in jvm:
+        parts = record.relpath.split("/")[:-1]
+        chain = ["/".join(parts[:n]) for n in range(len(parts), -1, -1)]  # nearest first
+        module = next((d for d in chain if any((root / d / n).is_file() for n in BUILD_FILE_NAMES)), "")
+        library = not markers(module)[0] and (convention_publishes or any(markers(d)[1] for d in chain))
+        if not library:
+            for hit in record.defs:
+                hit.exported = False
+
+
 # ── Classification (the grep base — always runs, zero subprocesses) ────────
 
 
@@ -551,6 +1246,8 @@ def _safe_keep_decision(
         return "safe-keep", "exported API"
     if hit.name == "main":
         return "safe-keep", "entry-point name 'main'"
+    if hit.structural_keep:
+        return "safe-keep", hit.structural_keep
     if hit.name in entry_symbols:
         return "safe-keep", "console-script entry point (pyproject.toml/setup.cfg)"
     if DUNDER_RE.match(hit.name):
@@ -560,6 +1257,19 @@ def _safe_keep_decision(
     if dyn_refs:
         return "safe-keep", "dynamically referenced (getattr/import/require)"
     return "candidate", ""
+
+
+@functools.lru_cache(maxsize=None)
+def _is_jvm(rel: str) -> bool:
+    return rel.endswith(tuple(JVM_EXTS))
+
+
+def _visible_refs(refs: set[str], rel: str) -> set[str]:
+    """Referencing files that count for a definition in `rel`: only JVM
+    definitions see JVM and reference-only files, so other languages' results
+    cannot change."""
+    others = refs - {rel}
+    return others if _is_jvm(rel) else {r for r in others if not (_is_jvm(r) or _is_reference_only(r))}
 
 
 def _reference_index(records: list[FileRecord]) -> tuple[dict, dict, dict]:
@@ -579,8 +1289,20 @@ def _reference_index(records: list[FileRecord]) -> tuple[dict, dict, dict]:
 def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
     index, dynamic_index, by_rel = _reference_index(records)
     rows: list[dict] = []
+
+    @functools.lru_cache(maxsize=None)
+    def users(name: str, jvm: bool) -> tuple[set[str], set[str]]:
+        """(production, test) files using `name` by plain reference, computed once
+        per name: common method names appear in nearly every file."""
+        refs = {
+            rel for rel in index.get(name, set())
+            if name not in by_rel[rel].dynamic and (jvm or not (_is_jvm(rel) or _is_reference_only(rel)))
+        }
+        tests = {rel for rel in refs if _is_test_path(rel)}
+        return refs - tests, tests
+
     for record in records:
-        if TEST_PATH_RE.search(record.relpath):
+        if _is_test_path(record.relpath):
             # Test files are harness code the runner invokes by name; skip their defs.
             continue
         for hit in record.defs:
@@ -588,18 +1310,16 @@ def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
             if entry_decision is not None:
                 rows.append(_row(hit, *entry_decision, False, []))
                 continue
-            cross = index.get(hit.name, set()) - {record.relpath}
-            normal_refs = {rel for rel in cross if hit.name not in by_rel[rel].dynamic}
-            dyn_refs = cross & dynamic_index.get(hit.name, set())
-            references: list[dict] = []
-            test_only = False
-            if hit.self_used or any(not TEST_PATH_RE.search(rel) for rel in normal_refs):
+            if hit.self_used:
                 continue  # used by production code somewhere (or self) — not a finding
-            if normal_refs:
-                test_only = True  # only test-path files reference it repo-wide
-                references = [
-                    {"path": rel, "reason": "test"} for rel in sorted(normal_refs)
-                ]
+            production, tests = users(hit.name, _is_jvm(record.relpath))
+            if len(production) > 1 or (production and record.relpath not in production):
+                continue
+            dyn_refs = _visible_refs(index.get(hit.name, set()), record.relpath) & dynamic_index.get(hit.name, set()) \
+                if hit.name in dynamic_index else set()
+            test_refs = sorted(tests - {record.relpath})
+            test_only = bool(test_refs)  # only test-path files reference it repo-wide
+            references = [{"path": rel, "reason": "test"} for rel in test_refs]
 
             keep_class, keep_reason = _safe_keep_decision(hit, record, dyn_refs, entries.symbols)
             rows.append(_row(hit, keep_class, keep_reason, test_only, references))
@@ -780,7 +1500,7 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
         by_path_symbol.setdefault((row["path"], row["symbol"]), row)
     record_defs: dict[tuple[str, str], tuple[DefHit, FileRecord]] = {}
     for record in records:
-        if TEST_PATH_RE.search(record.relpath):
+        if _is_test_path(record.relpath):
             continue
         for hit in record.defs:
             record_defs.setdefault((record.relpath, hit.name), (hit, record))
@@ -791,7 +1511,7 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
 
     for native in native_rows:
         path, symbol = native["path"].removeprefix("./"), native["symbol"]
-        if TEST_PATH_RE.search(path) or EXCLUDED_DIRS.intersection(Path(path).parts):
+        if _is_test_path(path) or _is_excluded(path):
             continue
         key = (path, native["line"], symbol)
         existing = by_key.get(key) or by_path_symbol.get((path, symbol))
@@ -807,9 +1527,9 @@ def merge_native(rows: list[dict], native_rows: list[dict], records: list[FileRe
             continue
         test_only, references = False, []
         if native["detected_by"] in NAME_BASED_TOOLS and native["kind"] != "import":
-            cross = index.get(symbol, set()) - {path}
+            cross = _visible_refs(index.get(symbol, set()), path)
             normal_refs = {rel for rel in cross if symbol not in by_rel[rel].dynamic}
-            if any(not TEST_PATH_RE.search(rel) for rel in normal_refs):
+            if any(not _is_test_path(rel) for rel in normal_refs):
                 continue  # a production reference the tool can't see (e.g. a package re-export)
             if normal_refs:
                 test_only = True
@@ -854,7 +1574,9 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
     bin_path = _lsp_bin()
     verified = resolved = 0  # verified counts calls (the cap); resolved counts anchors the server answered
     for row in list(rows):  # snapshot: rows are removed mid-verification
-        if row["keep_class"] != "candidate" or row["kind"] not in ("function", "method", "class"):
+        # JVM rows are skipped before counting, so they cannot use up the cap or
+        # abort the other languages' checks.
+        if row["keep_class"] != "candidate" or row["kind"] not in ("function", "method", "class") or _is_jvm(row["path"]):
             continue
         if verified >= MAX_LSP_VERIFIES:
             warnings.append(_warning("lsp-cap", f"LSP verification capped at {MAX_LSP_VERIFIES} candidates"))
@@ -888,7 +1610,7 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
             return rows, False
         resolved += 1
         caller_files = {c.get("file", "") for c in callers if isinstance(c, dict)}
-        non_test = [f for f in caller_files if f and not TEST_PATH_RE.search(f)]
+        non_test = [f for f in caller_files if f and not _is_test_path(f)]
         if non_test:
             rows.remove(row)  # LSP found production callers the text index missed
         elif caller_files:
@@ -897,6 +1619,60 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
                 if not any(r["path"] == f for r in row["references"]):
                     row["references"].append({"path": f, "reason": "test"})
     return rows, resolved > 0
+
+
+def _jdtls_install_hint() -> str:
+    if sys.platform == "darwin" or shutil.which("brew"):
+        return "brew install jdtls"
+    return "unpack a release from https://download.eclipse.org/jdtls/milestones/ and put its bin/jdtls on PATH"
+
+
+def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict], bool]:
+    """Ask one jdtls session about every Java candidate. It can only clear a row
+    or mark it test-only, so whenever it cannot answer the text results stand:
+    nothing here sets `partial`. Returns (rows, ran_ok)."""
+    targets = [r for r in rows if r["keep_class"] == "candidate" and r["path"].endswith(".java")]
+    if not targets:
+        return rows, False
+    anchors = [{"path": r["path"], "line": r["line"], "symbol": r["symbol"]} for r in targets]
+    try:
+        proc = subprocess.run(
+            [_lsp_bin(), "jvm-refs", "--root", str(root)], input=json.dumps(anchors),
+            capture_output=True, text=True, timeout=JDTLS_OUTER_SECONDS,
+        )
+        if proc.returncode == 3:
+            warnings.append(_warning(
+                "jdtls-missing", f"jdtls is not installed, so Java rows are text-only. Install: {_jdtls_install_hint()}"
+            ))
+            return rows, False
+        if proc.returncode:
+            raise ValueError(f"exited {proc.returncode}: {proc.stderr.strip()[:300]}")
+        results = json.loads(proc.stdout)["results"]
+        if len(results) != len(targets):
+            raise ValueError("answered a different number of anchors")
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+        warnings.append(_warning("jdtls-skipped", f"jdtls verification did not run; text results stand ({exc})"))
+        return rows, False
+    cleared, unverified = [], 0
+    for row, result in zip(targets, results):
+        row["jvm_verified"] = bool(result["verified"])
+        if not result["verified"]:
+            unverified += 1
+            continue
+        callers = result["callers"]
+        if any(not _is_test_path(f) for f in callers):
+            cleared.append(row)
+        elif callers:
+            row["test_only"] = True
+            known = {r["path"] for r in row["references"]}
+            row["references"] += [{"path": f, "reason": "test"} for f in sorted(callers) if f not in known]
+    if unverified:
+        warnings.append(_warning(
+            "jdtls-unimported",
+            f"{unverified} Java candidate(s) could not be verified (not imported or not resolved by jdtls); "
+            "rows with jvm_verified=false are text-only",
+        ))
+    return [r for r in rows if r not in cleared], unverified < len(targets)
 
 
 # ── Diff scope (--diff-from) ────────────────────────────────────────────────
@@ -910,6 +1686,7 @@ class Scope(NamedTuple):
     paths: list[str]  # changed files that carry hunks or a rename, in diff order
     added_lines: dict[str, set[int]]  # path → new-side line numbers of `+` lines
     removed_idents: set[str]  # identifiers on `-` lines of non-test source files
+    removed_jvm_idents: set[str]  # same, from JVM and reference-only files; orphans JVM rows only
 
 
 # Keywords and ubiquitous builtins would otherwise flood the watched set.
@@ -922,8 +1699,15 @@ SCOPE_STOPLIST = frozenset({
     "tuple", "range",
 })
 
+JVM_STOPLIST = frozenset(
+    "public private protected internal static final abstract open sealed data object companion lateinit "
+    "package extends implements throws throw catch switch case super fun val override when by "
+    "interface enum record void boolean byte short char int long float double "
+    "Boolean Integer Long Int String Object Any Unit List Map Set Optional Override".split()
+)
+
 # A deleted comment line mentions a symbol without having called it.
-COMMENT_LINE_STARTS = ("#", "//", "/*", "*")
+COMMENT_LINE_STARTS = ("#", "//", "/*", "*", "<!--")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -938,17 +1722,19 @@ def _diff_path(raw: str, prefix: str) -> str | None:
     return posixpath.normpath(path.removeprefix(prefix))
 
 
-def _tracks_removed_idents(path: str, root: Path | None) -> bool:
-    """Removed identifiers count only from non-test source: not under an excluded
-    dir (its references never count either), and extensionless only when the file
-    on disk is a shebang script."""
-    parts = Path(path).parts
-    if Path(path).is_absolute() or ".." in parts or EXCLUDED_DIRS.intersection(parts) or TEST_PATH_RE.search(path):
-        return False
+def _removed_family(path: str, root: Path | None) -> str | None:
+    """Which removed-identifier set a file feeds: "base", "jvm" (JVM and
+    reference-only files), or None. Only non-test files count: not under an
+    excluded dir (its references never count either), and extensionless only
+    when the file on disk is a shebang script."""
+    if Path(path).is_absolute() or ".." in Path(path).parts or _is_excluded(path) or _is_test_path(path):
+        return None
     suffix = Path(path).suffix.lower()
+    if _is_reference_only(path) or suffix in JVM_EXTS:
+        return "jvm"
     if suffix:
-        return suffix in SOURCE_EXTS
-    return root is not None and bool(_source_ext(root / path))
+        return "base" if suffix in SOURCE_EXTS else None
+    return "base" if root is not None and _source_ext(root / path) else None
 
 
 def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
@@ -962,7 +1748,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
     if lines and lines[-1] == "":
         lines.pop()
     added: dict[str, set[int]] = {}
-    removed: set[str] = set()
+    removed: dict[str, set[str]] = {"base": set(), "jvm": set()}
+    stoplists = {"base": SCOPE_STOPLIST, "jvm": SCOPE_STOPLIST | JVM_STOPLIST}
     old_path: str | None = None
     new_path: str | None = None
     binary = False
@@ -994,7 +1781,9 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
             old_left = int(m.group(2)) if m.group(2) is not None else 1
             new_left = int(m.group(4)) if m.group(4) is not None else 1
             new_no = int(m.group(3))
-            track = _tracks_removed_idents(path, root)
+            family = _removed_family(path, root)
+            # A shebang script is harvested under its effective extension.
+            suffix = Path(path).suffix.lower() or (_source_ext(root / path) if family == "base" else "")
             while old_left > 0 or new_left > 0:
                 if i >= len(lines):
                     raise DiffError("hunk ended before its declared length")
@@ -1009,8 +1798,8 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
                     new_left -= 1
                 elif tag == "-" and old_left > 0:
                     old_left -= 1
-                    if track and not body[1:].lstrip().startswith(COMMENT_LINE_STARTS):
-                        removed.update(t for t in IDENT_RE.findall(body[1:]) if t not in SCOPE_STOPLIST)
+                    if family and not body[1:].lstrip().startswith(COMMENT_LINE_STARTS):
+                        removed[family] |= _idents(suffix, body[1:]) - stoplists[family]
                 elif (tag == " " or body == "") and old_left > 0 and new_left > 0:
                     new_no += 1
                     old_left -= 1
@@ -1019,7 +1808,7 @@ def derive_scope(diff_text: str, root: Path | None = None) -> Scope:
                     raise DiffError(f"unexpected line inside a hunk of {path}")
     if diff_text.strip() and not recognised:
         raise DiffError("no unified diff content recognised")
-    return Scope(list(added), added, removed)
+    return Scope(list(added), added, removed["base"], removed["jvm"])
 
 
 def _scan_file_scoped(
@@ -1028,9 +1817,12 @@ def _scan_file_scoped(
     """Reduce one unchanged file to what classification needs: which watched
     names it mentions (and names via dynamic lookups), plus full defs only when
     it defines a removed identifier. None when it mentions no watched name."""
-    idents = set(IDENT_RE.findall(text))
-    if idents & removed:
+    idents = _idents(ext, text)
+    reference = _is_reference_only(rel)
+    unparsed = False
+    if idents & removed and not reference:
         record = parse_text(rel, ext, text)
+        unparsed = record.unparsed
         record.defs = [d for d in record.defs if d.name in removed]
         if record.defs:
             record.idents &= watched
@@ -1040,8 +1832,9 @@ def _scan_file_scoped(
     if not hits:
         return None
     record = FileRecord(rel)
+    record.unparsed = unparsed
     record.idents = hits
-    if DYNAMIC_CALL_RE.search(text):
+    if not (reference or ext in JVM_EXTS) and DYNAMIC_CALL_RE.search(text):
         for line in text.splitlines():
             if DYNAMIC_CALL_RE.search(line):
                 record.dynamic.update(QUOTED_IDENT_RE.findall(line))
@@ -1058,7 +1851,7 @@ def _parse_changed(root: Path, scope: Scope, warnings: list) -> dict[str, FileRe
     unresolved: list[str] = []
     for rel in scope.paths:
         parts = Path(rel).parts
-        if EXCLUDED_DIRS.intersection(parts):
+        if _is_excluded(rel):
             continue
         path = root / rel
         inside = not Path(rel).is_absolute() and ".." not in parts and path.resolve().is_relative_to(root)
@@ -1084,12 +1877,18 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     A watched name's references are complete only while the walk stays under
     the file cap; changed files are always indexed, even past it."""
     changed = _parse_changed(root, scope, warnings)
-    watched = set(scope.removed_idents)
+    languages = {
+        UNANALYSED_LANGUAGES[suffix]
+        for rel in scope.paths
+        if (suffix := posixpath.splitext(rel)[1].lower()) in UNANALYSED_LANGUAGES and not _is_excluded(rel)
+    }
+    watched = scope.removed_idents | scope.removed_jvm_idents
     for record in changed.values():
-        if not TEST_PATH_RE.search(record.relpath):
+        if not _is_test_path(record.relpath):
             added = scope.added_lines.get(record.relpath, ())
             watched.update(d.name for d in record.defs if d.line in added)
     if not watched:
+        _warn_unanalysed(languages, list(changed.values()), warnings)
         return [], len(changed), len(changed), 0  # nothing can be added or orphaned: skip the walk
     for record in changed.values():
         record.idents &= watched
@@ -1098,28 +1897,36 @@ def scan_scoped(root: Path, scope: Scope, max_files: int, warnings: list) -> tup
     records = list(changed.values())
     manifests: list[Path] = []
     scanned = len(changed)
-    for path in walk_files(root, max_files, warnings):
+    walked = walk_files(root, max_files, warnings)
+    for path in walked:
         if path.name in MANIFEST_NAMES:
             manifests.append(path)
             continue
         rel = path.relative_to(root).as_posix()
-        ext = _source_ext(path)
-        if rel in changed or not ext:
+        reference = _is_reference_only(rel)
+        ext = path.suffix.lower() if reference else _source_ext(path)
+        if rel in changed or not (ext or reference):
             continue
         try:
             text = _read_source(path)
         except OSError:
             continue
         scanned += 1
-        record = _scan_file_scoped(rel, ext, text, watched, scope.removed_idents)
+        removed = scope.removed_idents | scope.removed_jvm_idents if _is_jvm(rel) else scope.removed_idents
+        record = _scan_file_scoped(rel, ext, text, watched, removed)
         if record is not None:
             records.append(record)
 
+    _warn_unanalysed(languages, records, warnings)
+    _apply_library_exports(root, records, walked)
     rows: list[dict] = []
     for row in classify(records, collect_entry_points(root, manifests)):
         if row["line"] in scope.added_lines.get(row["path"], ()):
             row["diff_relation"] = "added"
-        elif row["keep_class"] == "candidate" and row["symbol"] in scope.removed_idents:
+        elif row["keep_class"] == "candidate" and (
+            row["symbol"] in scope.removed_idents
+            or (_is_jvm(row["path"]) and row["symbol"] in scope.removed_jvm_idents)
+        ):
             row["diff_relation"] = "orphaned"
         else:
             continue
@@ -1160,12 +1967,29 @@ def _envelope(
     }
 
 
-def scan_root(root: str, funnel: str = "auto", max_files: int = DEFAULT_MAX_FILES) -> dict:
+def _parse_all(root: Path, files: list[Path]) -> list[FileRecord]:
+    """Parse sources first, then cut each reference-only record to the names JVM
+    files declare: a large JSON fixture would otherwise keep every word in it."""
+    references = {p for p in files if _is_reference_only(p.relative_to(root).as_posix())}
+    records = [r for r in (parse_file(root, p) for p in files if p not in references) if r]
+    declared = {hit.name for r in records if _is_jvm(r.relpath) for hit in r.defs}
+    for path in files:
+        record = parse_file(root, path) if path in references else None
+        if record is not None:
+            record.idents &= declared
+            records.append(record)
+    return records
+
+
+def scan_root(root: str, funnel: str = "auto", max_files: int | None = None, verify_jvm: bool = False) -> dict:
     rootp = Path(root).resolve()
     warnings: list[dict] = []
-    files = walk_files(rootp, max_files, warnings)
-    records = [r for r in (parse_file(rootp, p) for p in files) if r]
+    languages: set[str] = set()
+    files = walk_files(rootp, max_files, warnings, languages)
+    records = _parse_all(rootp, files)
+    _warn_unanalysed(languages, records, warnings)
     entries = collect_entry_points(rootp, files)
+    _apply_library_exports(rootp, records, files)
     rows = classify(records, entries)
 
     parts: list[str] = []
@@ -1178,6 +2002,10 @@ def scan_root(root: str, funnel: str = "auto", max_files: int = DEFAULT_MAX_FILE
         rows, lsp_ran = lsp_verify(rootp, rows, warnings)
         if lsp_ran:
             parts.append("lsp")
+    if verify_jvm:
+        rows, jdtls_ran = jvm_verify(rootp, rows, warnings)
+        if jdtls_ran:
+            parts.append("jdtls")
     parts.append("grep")
     return _envelope(rootp, "+".join(parts), len(records), rows, warnings)
 
@@ -1192,7 +2020,7 @@ def scan_diff(root: str, scope: Scope, max_files: int = DEFAULT_MAX_SCOPED_FILES
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="swe-workbench-dead-code-scan",
-        description="Dead/test-only code scanner (read-only; emits the swb.dead-code-scan/1 envelope)",
+        description="Dead/test-only code scanner (edits no source; emits the swb.dead-code-scan/1 envelope)",
     )
     parser.add_argument("--root", default=os.getcwd(), help="workspace root to scan (default: cwd)")
     parser.add_argument(
@@ -1202,8 +2030,14 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--max-files", type=int, default=None,
-        help=f"cap on scanned source files (default {DEFAULT_MAX_FILES}; "
+        help=f"cap on scanned files per family (default {DEFAULT_MAX_FILES}, {DEFAULT_MAX_JVM_FILES} for JVM and "
+             f"reference files; "
              f"{DEFAULT_MAX_SCOPED_FILES} with --diff-from)",
+    )
+    parser.add_argument(
+        "--jvm-verify", action="store_true",
+        help="recheck Java candidates with jdtls (--funnel auto or lsp). Importing a project runs "
+             "its build scripts, so pass this only for code you trust",
     )
     parser.add_argument(
         "--diff-from", metavar="PATH", default=None,
@@ -1216,6 +2050,9 @@ def main(argv=None) -> int:
     root = Path(args.root)
     if not root.is_dir():
         print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 1
+    if args.jvm_verify and args.funnel not in ("auto", "lsp"):
+        print("error: --jvm-verify requires --funnel auto or lsp", file=sys.stderr)
         return 1
     if args.diff_from is not None:
         if args.funnel != "grep":
@@ -1232,7 +2069,7 @@ def main(argv=None) -> int:
             return 1
         envelope = scan_diff(str(root), scope, max_files=DEFAULT_MAX_SCOPED_FILES if args.max_files is None else args.max_files)
     else:
-        envelope = scan_root(str(root), funnel=args.funnel, max_files=DEFAULT_MAX_FILES if args.max_files is None else args.max_files)
+        envelope = scan_root(str(root), funnel=args.funnel, max_files=args.max_files, verify_jvm=args.jvm_verify)
     json.dump(envelope, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0

@@ -106,7 +106,7 @@ Mode B Phases 2–4. This skill takes over after Mode B Phase 4: Mode B's own Ph
 - **Verify** with `superpowers:verification-before-completion`. Do not advance until format, lint and tests pass with evidence.
 - **Review.** Dispatch **BOTH** reviewers **IN PARALLEL** — in a single batch (same turn), as two distinct required invocations, **neither optional**:
   - `superpowers:requesting-code-review` (a **Skill**) — plan-alignment, standards
-  - `swe-workbench:reviewer` (a **subagent**) — diff correctness/security/design in `Severity | File:Line | Issue | Why it matters | Suggested fix` format
+  - `swe-workbench:reviewer` (a **subagent**) — diff correctness/security/design in `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` format
 
   Running the Skill inline and skipping the subagent (or vice-versa) does **not** satisfy this phase.
 

@@ -46,7 +46,7 @@ Run `superpowers:verification-before-completion` before claiming any phase done.
 **Phase 4 — Review**
 Dispatch **BOTH** reviewers **IN PARALLEL** — in a single batch (same turn), as two distinct required invocations, **neither optional**:
 - `superpowers:requesting-code-review` (a **Skill**) — plan-alignment, standards
-- `swe-workbench:reviewer` (a **subagent**) — diff correctness/security/design in `Severity | File:Line | Issue | Why it matters | Suggested fix` format
+- `swe-workbench:reviewer` (a **subagent**) — diff correctness/security/design in `Severity | File:Line | Category | Issue | Why it matters | Suggested fix` format
 
 Running the Skill inline and skipping the `swe-workbench:reviewer` subagent (or vice-versa) does **not** satisfy this phase. Do not advance to Phase 5 until review passes clean or all raised issues are resolved.
 

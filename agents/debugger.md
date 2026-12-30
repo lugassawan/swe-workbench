@@ -2,7 +2,7 @@
 name: debugger
 description: Bug-fix specialist — root-cause via systematic-debugging, not full lifecycle orchestration.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Edit, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-solid

@@ -27,15 +27,19 @@ worth one retry before trusting it as final.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections import namedtuple
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -44,6 +48,7 @@ EXIT_USAGE = 2
 EXIT_NO_SERVER = 3
 EXIT_TIMEOUT = 4
 EXIT_SERVER_ERROR = 5
+EXIT_BUSY = 6
 
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_FILES = 40
@@ -170,11 +175,12 @@ class LspClient:
     id and auto-acknowledges server->client requests (e.g. workspace/configuration)
     with a null result so the server never blocks waiting on us."""
 
-    def __init__(self, cmd, timeout):
+    shutdown_timeout = 3.0
+    clean_exit = False  # set by close(): the server left without being killed
+
+    def __init__(self, cmd, timeout, stderr=subprocess.PIPE):
         self.timeout = timeout
-        self.proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
         self._next_id = 0
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
@@ -298,7 +304,7 @@ class LspClient:
 
     def close(self):
         try:
-            self.request("shutdown", None, timeout=3)
+            self.request("shutdown", None, timeout=self.shutdown_timeout)
             self.notify("exit", None)
         except (LspError, OSError):
             pass
@@ -307,7 +313,8 @@ class LspClient:
         except OSError:
             pass
         try:
-            self.proc.wait(timeout=3)
+            self.proc.wait(timeout=self.shutdown_timeout)
+            self.clean_exit = True
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
@@ -820,6 +827,228 @@ def _add_common(p):
     p.add_argument("--root", default=None, help="workspace root (default: cwd)")
 
 
+# ── Batched jdtls session ────────────────────────────────────────────────────
+#
+# jdtls answers `[]` both for "no callers" and for "I never imported this file",
+# and takes minutes to import a project. So: one server for a whole batch, wait
+# for ServiceReady, call a file verified only when it sits in an imported source
+# folder, and keep the index in our own data directory (jdtls's default is named
+# after the folder only, so same-named worktrees would share and corrupt it).
+# Importing runs the project's build scripts: only ever do this on your own code.
+
+_JVM_BUILD_FILES = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+                    "gradle.properties", "libs.versions.toml"}
+
+
+class JdtlsClient(LspClient):
+    shutdown_timeout = 90.0  # shutdown saves the whole workspace; a kill loses the index
+
+    def __init__(self, cmd, timeout, log):
+        self.status = None
+        self.settled = threading.Event()
+        # A file, not a pipe: nothing drains a pipe, and a chatty server stalls on a full one.
+        with open(log, "wb") as stderr:
+            super().__init__(cmd, timeout, stderr=stderr)
+
+    def _dispatch(self, msg):
+        if msg.get("method") == "language/status":
+            kind = (msg.get("params") or {}).get("type")
+            if kind in ("ServiceReady", "Error"):
+                self.status = kind
+                self.settled.set()
+        super()._dispatch(msg)
+
+    def _read_loop(self):
+        try:
+            super()._read_loop()
+        finally:
+            self.settled.set()  # a server that died will never report ready
+
+
+class JdtlsBusy(Exception):
+    pass
+
+
+def _jdtls_cache():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "swe-workbench" / "jdtls"
+
+
+def _jdtls_data_dir(root):
+    return _jdtls_cache() / hashlib.sha256(str(root).encode()).hexdigest()[:20]
+
+
+@contextmanager
+def _data_lock(data_dir):
+    """Exclusive, non-blocking: a second session never waits and never shares."""
+    data_dir.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(f"{data_dir}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise JdtlsBusy("another session holds this worktree's jdtls index") from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _build_fingerprint(root):
+    """Changes when a build file does; empty when this is not a Maven or Gradle tree."""
+    digest, found = hashlib.sha256(), False
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIR_NAMES and not d.startswith("."))
+        for name in sorted(_JVM_BUILD_FILES.intersection(filenames) | {f for f in filenames if f.endswith(".gradle")}):
+            found = True
+            info = os.lstat(os.path.join(dirpath, name))
+            digest.update(f"{dirpath}/{name}:{info.st_mtime_ns}:{info.st_size}\n".encode())
+    return digest.hexdigest() if found else ""
+
+
+@contextmanager
+def _jdtls_session(root, data_dir, timeout, ready_timeout):
+    spec = _server_for_ext(".java")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "swb-root").write_text(str(root), encoding="utf-8")
+    log = data_dir / "swb-stderr.log"
+    try:
+        # A system property: jdtls ignores it as a setting and would write
+        # .project, .classpath and .settings into the tree.
+        no_metadata = "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false"
+        client = JdtlsClient([*spec.cmd, no_metadata, "-data", str(data_dir)], timeout, log)
+    except OSError as exc:
+        raise ServerUnavailable(f"{spec.name}: failed to start ({exc})") from exc
+    try:
+        try:
+            client.request("initialize", _initialize_params(root))
+        except LspProtocolError:
+            raise LspProtocolError(f"{shutil.which(spec.cmd[0])} exited during startup; see {log}") from None
+        client.notify("initialized", {})
+        if not client.settled.wait(ready_timeout) or client.status != "ServiceReady":
+            raise LspTimeout(f"jdtls did not become ready within {ready_timeout:g}s; see {log}")
+        yield client
+    finally:
+        client.close()
+
+
+def _exit_on_sigterm():
+    """So a killed caller still runs `close()` instead of orphaning jdtls."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_TIMEOUT))
+
+
+def _declared_column(text_line, symbol):
+    """Column of the name being declared, not of an earlier segment that happens
+    to spell it (`java.time.Instant time()`)."""
+    name = re.escape(symbol)
+    for pattern in (rf"\b(?:class|interface|enum|record)\s+({name})\b", rf"(?<![.\w$])({name})\s*\(",
+                    rf"\b({name})\b"):
+        match = re.search(pattern, text_line)
+        if match:
+            return match.start(1)
+    raise AnchorError(f"symbol {symbol!r} not found on the anchored line")
+
+
+def _source_folders(client):
+    reply = client.request("workspace/executeCommand", {"command": "java.project.listSourcePaths", "arguments": []})
+    return [Path(entry["path"]).resolve() for entry in (reply or {}).get("data") or []]
+
+
+def _jdtls_refs(client, root, folders, anchor):
+    path = (root / anchor["path"]).resolve()
+    result = {"verified": False, "callers": []}
+    if not any(folder in path.parents for folder in folders):
+        return result
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines, line0 = text.split("\n"), anchor["line"] - 1  # the scanner's line numbering
+    if not 0 <= line0 < len(lines):
+        raise AnchorError("anchor line out of range")
+    col0 = _declared_column(lines[line0], anchor["symbol"])
+    uri = path.as_uri()
+    client.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri, "languageId": "java", "version": 1, "text": text}})
+
+    def ask(declaration):
+        return client.request("textDocument/references", {
+            "textDocument": {"uri": uri}, "position": {"line": line0, "character": col0},
+            "context": {"includeDeclaration": declaration}}) or []
+
+    # Same-file uses are dropped: the text scan already judged them, and it
+    # rightly ignores a class that only names itself (logger, constructor).
+    # Compared as paths: Java and Python percent-encode `@ ( ) +` differently.
+    callers = {Path(unquote(urlparse(ref["uri"]).path)).resolve() for ref in ask(False)} - {path}
+    result["callers"] = sorted(os.path.relpath(c, root) for c in callers)
+    result["verified"] = bool(callers) or bool(ask(True))  # nothing at all: the anchor did not resolve
+    client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+    return result
+
+
+def cmd_jvm_refs(args):
+    root = Path(args.root or os.getcwd()).resolve()
+    anchors = json.load(sys.stdin)
+    _server_for_ext(".java")
+    _exit_on_sigterm()
+    data_dir = _jdtls_data_dir(root)
+    with _data_lock(data_dir), _jdtls_session(root, data_dir, args.timeout, args.ready_timeout) as client:
+        folders = _source_folders(client)
+        results, deadline = [], time.monotonic() + args.deadline
+        for anchor in anchors:
+            unverified = {"verified": False, "callers": []}
+            if time.monotonic() >= deadline:  # answer with what we have
+                results.append(unverified)
+                continue
+            try:
+                results.append(_jdtls_refs(client, root, folders, anchor))
+            except (AnchorError, LspTimeout, LspServerError):
+                results.append(unverified)
+    json.dump({"results": results}, sys.stdout)
+    return EXIT_OK
+
+
+def _prune_dead_caches():
+    """Drop indexes of worktrees that no longer exist; each is hundreds of MB."""
+    cache = _jdtls_cache()
+    for marker in cache.glob("*/swb-root") if cache.is_dir() else ():
+        try:
+            if not Path(marker.read_text(encoding="utf-8")).exists():
+                with _data_lock(marker.parent):
+                    shutil.rmtree(marker.parent, ignore_errors=True)
+        except (OSError, UnicodeDecodeError, JdtlsBusy):
+            continue
+
+
+def cmd_warmup(args):
+    """Fill the index for later verification, then exit; no server stays running."""
+    root = Path(args.root or os.getcwd()).resolve()
+    fingerprint = _build_fingerprint(root)
+    if not fingerprint:
+        print("warmup skipped: not a Maven or Gradle project")
+        return EXIT_OK
+    try:
+        _server_for_ext(".java")
+    except ServerUnavailable:
+        print("warmup skipped: jdtls is not installed")
+        return EXIT_OK
+    _exit_on_sigterm()
+    _prune_dead_caches()
+    data_dir = _jdtls_data_dir(root)
+    marker = data_dir / "swb-fingerprint"
+    try:
+        with _data_lock(data_dir):
+            if marker.is_file() and marker.read_text(encoding="utf-8") == fingerprint:
+                print("warmup skipped: index is fresh")
+                return EXIT_OK
+            with _jdtls_session(root, data_dir, args.timeout, args.ready_timeout) as client:
+                folders = _source_folders(client)
+                # ServiceReady precedes the build and index jobs; wait for them.
+                client.request("java/buildWorkspace", False, timeout=args.ready_timeout)
+            if folders and client.clean_exit:
+                marker.write_text(fingerprint, encoding="utf-8")
+    except JdtlsBusy:
+        print("warmup skipped: index is busy")
+        return EXIT_OK
+    print(f"warmup done: {len(folders)} source folders indexed")
+    return EXIT_OK
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="swe-workbench-lsp",
@@ -853,6 +1082,17 @@ def build_parser():
     _add_common(p_wsymbols)
     p_wsymbols.set_defaults(func=cmd_wsymbols)
 
+    for name, fn, help_text in (
+        ("jvm-refs", cmd_jvm_refs, "one jdtls server, references for a JSON list of {path,line,symbol} on stdin"),
+        ("warmup", cmd_warmup, "fill the jdtls index for this worktree, then exit (runs build scripts)"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--ready-timeout", type=float, default=600.0, help="seconds to wait for the import")
+        _add_common(p)
+        p.set_defaults(func=fn, timeout=180.0)  # a first query can wait on indexing
+        if name == "jvm-refs":
+            p.add_argument("--deadline", type=float, default=600.0, help="seconds of querying before answering")
+
     p_check = sub.add_parser("check", help="report per-language server availability (no server spawn)")
     _add_common(p_check)
     p_check.set_defaults(func=cmd_check)
@@ -871,6 +1111,9 @@ def main(argv=None):
     except ServerUnavailable as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_NO_SERVER
+    except JdtlsBusy as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BUSY
     except LspTimeout as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_TIMEOUT

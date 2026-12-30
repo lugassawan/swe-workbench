@@ -210,11 +210,12 @@ class TestSyncAndVerifyWatchdog:
         stub_dir.mkdir()
         stub_git = stub_dir / "git"
         marker = tmp_path / "pull_started"
+        stub_sleep = f"sleep 30.{os.getpid()}"  # unrelated `sleep 30`s must not match
         stub_git.write_text(
             "#!/usr/bin/env bash\n"
             'if [ "$1" = "pull" ]; then\n'
             f'  touch "{marker}"\n'
-            "  sleep 30\n"
+            f"  {stub_sleep}\n"
             "fi\n"
             f'exec "{real_git}" "$@"\n'
         )
@@ -265,7 +266,7 @@ class TestSyncAndVerifyWatchdog:
         # after the parent exited (process-group kill, not just job kill).
         time.sleep(0.5)
         ps = subprocess.run(
-            ["pgrep", "-f", "sleep 30"], capture_output=True, text=True, env=_CLEAN_ENV
+            ["pgrep", "-f", stub_sleep], capture_output=True, text=True, env=_CLEAN_ENV
         )
         assert ps.returncode != 0, f"orphaned stub sleep process still running: {ps.stdout}"
 

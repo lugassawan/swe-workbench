@@ -470,6 +470,7 @@ def test_empty_bin_dir_degrades_gracefully(tmp_path_factory):
         "ask-user.ts",
         "agent-spec.ts",
         "model-policy.ts",
+        "model-family.ts",
         "task-call-line.ts",
         "dispatch-resolver.ts",
         "dispatch-profile.ts",
@@ -3266,7 +3267,7 @@ def test_subagent_provider_unsupported_falls_back_to_parent_model(subagent_root,
 @requires_node
 def test_subagent_model_unavailable_falls_back_to_parent_model(subagent_root, tmp_path_factory):
     """tiered-agent's tier/effort resolve via policy to claude-haiku-5-5, but the candidate pool
-    doesn't carry that exact id — resolution must fall back to the parent's own model unchanged
+    carries no model of that family — resolution must fall back to the parent's own model unchanged
     with fallbackReason "model-unavailable", never a substring or nearby-id match."""
     result = _subagent_result(subagent_root, tmp_path_factory)
     run = result["modelUnavailableFallback"]
@@ -3520,27 +3521,23 @@ console.log(JSON.stringify(out));
 """
 
 
-def _catalog_candidates(provider):
-    """Every chat id in the pinned catalog, read from the golden fixture that
-    test_pi_contract.py holds equal to it — so exact-id matching faces the real lookalike
-    siblings (dated and newer ids), and the pool cannot drift from a catalog bump."""
-    fixture = ROOT / "tests" / "fixtures" / "pi_model_catalog" / f"{provider}.json"
-    models = json.loads(fixture.read_text(encoding="utf-8"))["models"]
-    return [{"provider": provider, "id": model_id} for model_id in sorted(models)]
+def _pool(provider, *ids):
+    return [{"provider": provider, "id": model_id} for model_id in ids]
 
 
-_ANTHROPIC_CANDIDATES = _catalog_candidates("anthropic")
-_CODEX_CANDIDATES = _catalog_candidates("openai-codex")
-_ZAI_CANDIDATES = _catalog_candidates("zai")
-# google (and the antigravity mirror) is a subset: just the ids MODEL_POLICY references.
-_GOOGLE_CANDIDATES = [
-    {"provider": "google", "id": "gemini-3.1-pro-preview"},
-    {"provider": "google", "id": "gemini-3.5-flash-lite"},
-    {"provider": "google", "id": "gemini-3.7-flash"},
-    {"provider": "google", "id": "gemini-3.8-flash"},
-    {"provider": "google", "id": "gemini-4-argon"},
-]
-_ANTIGRAVITY_CANDIDATES = [{**c, "provider": "antigravity"} for c in _GOOGLE_CANDIDATES]
+# Small fixed pools, so a Pi upgrade cannot move these expectations. Each carries an older
+# generation and a dated or suffixed lookalike next to the id that must win.
+_ANTHROPIC_CANDIDATES = _pool(
+    "anthropic",
+    "claude-opus-4-8", "claude-opus-5-5", "claude-opus-6-20270101",
+    "claude-sonnet-5", "claude-sonnet-5-5",
+    "claude-haiku-4-5-20251001", "claude-haiku-5-5",
+)
+_CODEX_CANDIDATES = _pool("openai-codex", "gpt-5.6-terra", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna", "gpt-7-astra-preview")
+_ZAI_CANDIDATES = _pool("zai", "glm-5", "glm-5.3", "glm-5.3-flash", "glm-9-air")
+_GOOGLE_IDS = ("gemini-3.1-pro-preview", "gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon")
+_GOOGLE_CANDIDATES = _pool("google", *_GOOGLE_IDS)
+_ANTIGRAVITY_CANDIDATES = _pool("antigravity", *_GOOGLE_IDS)
 _CANDIDATES_BY_PROVIDER = {"anthropic": _ANTHROPIC_CANDIDATES, "openai-codex": _CODEX_CANDIDATES, "zai": _ZAI_CANDIDATES, "google": _GOOGLE_CANDIDATES, "antigravity": _ANTIGRAVITY_CANDIDATES}
 _PARENT_BY_PROVIDER = {
     "anthropic": {"provider": "anthropic", "id": "claude-sonnet-5-5", "thinking": "medium"},
@@ -3549,7 +3546,7 @@ _PARENT_BY_PROVIDER = {
     "google": {"provider": "google", "id": "gemini-3.7-flash", "thinking": "medium"},
     "antigravity": {"provider": "antigravity", "id": "gemini-3.7-flash", "thinking": "medium"},
 }
-_DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "xhigh", "haiku": "high"}
+_DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "high", "haiku": "high"}
 
 # The default matrix, expected (model id, thinking) per (provider, tier), fed
 # through DEFAULT_TIER_EFFORT — same source of truth as test_pi_contract.py's
@@ -3558,12 +3555,12 @@ _DEFAULT_TIER_EFFORT = {"opus": "high", "sonnet": "xhigh", "haiku": "high"}
 _EXPECTED_DEFAULT_CELL = {
     "anthropic": {
         "opus": ("claude-opus-5-5", "high"),
-        "sonnet": ("claude-sonnet-5-5", "xhigh"),
+        "sonnet": ("claude-sonnet-5-5", "high"),
         "haiku": ("claude-haiku-5-5", "high"),
     },
     "openai-codex": {
         "opus": ("gpt-6-astra", "high"),
-        "sonnet": ("gpt-6.1-terra", "xhigh"),
+        "sonnet": ("gpt-6.1-terra", "high"),
         "haiku": ("gpt-6-luna", "high"),
     },
     "zai": {
@@ -3572,13 +3569,13 @@ _EXPECTED_DEFAULT_CELL = {
         "haiku": ("glm-5.3-flash", "high"),
     },
     "google": {
-        "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),
-        "sonnet": (["gemini-3.8-flash", "gemini-3.7-flash"], "high"),
+        "opus": ("gemini-4-argon", "high"),
+        "sonnet": ("gemini-3.8-flash", "high"),
         "haiku": ("gemini-3.5-flash-lite", "high"),
     },
     "antigravity": {
-        "opus": (["gemini-4-argon", "gemini-3.1-pro-preview"], "high"),
-        "sonnet": (["gemini-3.8-flash", "gemini-3.7-flash"], "high"),
+        "opus": ("gemini-4-argon", "high"),
+        "sonnet": ("gemini-3.8-flash", "high"),
         "haiku": ("gemini-3.5-flash-lite", "high"),
     },
 }
@@ -3619,7 +3616,7 @@ def _model_policy_result(tmp_path_factory):
     }
     cases["fallback_model_unavailable"] = {
         "parent": _PARENT_BY_PROVIDER["anthropic"], "tier": "opus", "effort": "high",
-        "candidates": [c for c in _ANTHROPIC_CANDIDATES if c["id"] != "claude-opus-5-5"],
+        "candidates": [c for c in _ANTHROPIC_CANDIDATES if not c["id"].startswith("claude-opus-")],
     }
 
     return _run_node(
@@ -3649,11 +3646,7 @@ def test_resolve_dispatch_default_cell(tmp_path_factory, provider, tier):
     result = _model_policy_result(tmp_path_factory)
     expected_model, expected_thinking = _EXPECTED_DEFAULT_CELL[provider][tier]
     cell = result[f"default_{provider}_{tier}"]
-    if isinstance(expected_model, list):
-        assert cell["model"]["id"] in expected_model
-        assert cell["model"]["provider"] == provider
-    else:
-        assert cell["model"] == {"provider": provider, "id": expected_model}
+    assert cell["model"] == {"provider": provider, "id": expected_model}
     assert cell["thinking"] == expected_thinking
     assert cell["tier"] == tier
     assert cell["portableEffort"] == _DEFAULT_TIER_EFFORT[tier]
@@ -3673,11 +3666,9 @@ def test_resolve_dispatch_zai_thinking_table_beyond_the_default_cell(tmp_path_fa
 
 
 @requires_node
-def test_resolve_dispatch_exact_id_ignores_lookalike_candidates(tmp_path_factory):
-    """The anthropic candidate pool carries dated/versioned siblings of the flagship ids
-    (claude-opus-4-5..4-8 and claude-opus-5 alongside claude-opus-5-5, etc.) — exact-id equality
-    must resolve to precisely the policy's own id, never a lookalike, regardless of how many
-    siblings share the pool or what order they appear in."""
+def test_resolve_dispatch_newest_in_family_ignores_lookalike_candidates(tmp_path_factory):
+    """Each tier takes the newest version of its own family: older generations and dated ids
+    sharing the pool never win."""
     result = _model_policy_result(tmp_path_factory)
     assert result["default_anthropic_opus"]["model"]["id"] == "claude-opus-5-5"
     assert result["default_anthropic_sonnet"]["model"]["id"] == "claude-sonnet-5-5"

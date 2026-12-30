@@ -54,6 +54,8 @@ reachable via `Bash` from any harness.
 
 **Fallback behaviour:** unlike the browser servers above, language-server absence never blocks. Agents attempt one call via `bin/swe-workbench-lsp`. On exit 2 (a malformed anchor — the caller's own mistake), fix the anchor and retry once. On exit 3/4/5 (no server for the extension or binary missing, timeout, or server/protocol error) — or a persistent exit 2 — state `LSP unavailable — falling back to Grep` once and use `Grep` for the remainder of the run. No `BLOCKED:` sentinel, no partial results, no repeated retries beyond that one anchor-fix attempt. Run `bin/swe-workbench-lsp check` to see per-language availability without spawning a server.
 
+**Java dead-code verification:** `/swe-workbench:refactor --dead-code` also uses `jdtls` to recheck Java candidates (`--jvm-verify`), and offers to install it when it is missing. jdtls needs Java 21 or newer. It imports the project, so it runs the build scripts and can write compiled output to `bin/` directories. The index is kept per worktree under `$XDG_CACHE_HOME/swe-workbench/jdtls` (default `~/.cache`), often hundreds of MB; `swe-workbench-lsp warmup` removes the indexes of worktrees that no longer exist. A Gradle project whose `settings.gradle` includes no modules imports nothing, and those rows stay text-only.
+
 ## Claude Code native tools
 
 The following tools are built into Claude Code itself — no plugin install required:
