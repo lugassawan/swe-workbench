@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -498,6 +500,10 @@ def request():
     }
 
 
+# These tests cover the parser, so the hook is told it runs where there is no sandbox.
+AS_LINUX = "import runpy, sys; sys.platform = 'linux'; runpy.run_path(sys.argv[1], run_name='__main__')"
+
+
 def run_hook(payload, enabled="1", env_extra=None):
     env = dict(_CLEAN_ENV)
     env.pop(OPT_IN, None)
@@ -506,7 +512,7 @@ def run_hook(payload, enabled="1", env_extra=None):
     if env_extra:
         env.update(env_extra)
     result = subprocess.run(
-        [sys.executable, str(HOOK_PATH)],
+        [sys.executable, "-c", AS_LINUX, str(HOOK_PATH)],
         input=payload,
         capture_output=True,
         env=env,
@@ -683,3 +689,249 @@ def test_hook_unsupported_platform_and_exception(monkeypatch, capsys):
     assert hook.main() == 0
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
+
+
+# The eight prompts that led to the sandbox route.
+SCREENSHOTS = [
+    {"code": """cd /repo; for f in agents/*.md; do echo "$(basename $f .md)|$(grep -m1 '^model:' $f)|$(grep -m1 '^effort:' $f)"; done"""},
+    {"code": r"""cd /repo; /usr/bin/grep -rlE 'model-policy|model: (opus|sonnet)|xhigh' . --exclude-dir=node_modules --exclude-dir=.git | head -50; /usr/bin/git log --oneline -i --grep='model\|effort\|tier' -20"""},
+    {"code": 'cat "$CTX_FILE"', "file": "agents/reviewer.md"},
+    {"code": "cd /home/u/.claude/projects/x/memory; cut -c1-600 a.md; echo =====; cut -c1-600 b.md"},
+    {"code": r"""cd /repo
+echo "## axis mentions"; grep -rniE "five.axis|five axes|\baxes\b" tests agents --include='*.md' --include='*.py' --exclude-dir=node_modules | cut -c1-190 | head -45
+echo "## principle skills"; ls skills | grep principle | tr '\n' ' '
+echo; wc -c skills/principle-*/SKILL.md | sort -n | awk '{print $1,$2}'
+echo "## review-contract"; ls shared/agents; wc shared/agents/review-contract.md"""},
+    {"code": r"""cd /repo
+grep -nE "reviewer|MODE=|auditor|axis" skills/workflow-pr-review/SKILL.md | cut -c1-420 | head -30
+echo "## dev"; grep -rnE "swe-workbench:reviewer|swe-workbench:review\b|security-auditor|Phase 4" skills/workflow-development | cut -c1-330 | head -30"""},
+    {"code": r"""cd /repo; wc -l docs/a.md pi/extensions/model-policy.ts; /usr/bin/grep -nE 'haiku|sonnet|effort' docs/a.md | cut -c1-260 | head -40; for f in agents/*.md; do echo "$(basename $f): $(/usr/bin/git log --format='%h %as %s' -G'^(model|effort):' -- $f | head -3 | tr '\n' ';')"; done"""},
+    {"code": r"""cd /repo
+sed -n 30,115p tests/test_principle_code_review_skill.py
+echo "### peer tests"; sed -n 1,90p tests/test_peer_reviewer.py
+echo "### length gates"; grep -rnE "300|LINE_BUDGET|max_lines|MAX_LINES" tests/validate.py bin/validate* scripts/validate* 2>/dev/null | head"""},
+]
+
+SANDBOXED_SHELL = [
+    "cat a.py 2>&1",
+    "grep x a.py &>/dev/null || echo none",
+    "x=$(git rev-parse HEAD); echo \"$x\"",
+    "if [ -f a.py ]; then wc -l < a.py; fi",
+    "while read -r line; do echo \"$line\"; done < a.txt",
+    "git -C /repo --no-pager status --short",
+    "git branch --show-current; git worktree list; git stash list; git remote -v",
+    "find . -name '*.py' -newer a.py",
+    "echo 'rm -rf x; touch y > z'",
+    "echo a # rm b > c",
+    "echo $((1 > 0)) ${HOME}",
+    "LC_ALL=C sort a.txt && D=docs; ls $D",
+    "printf '%s\\n' a | sort; awk '{print $1}' a | head",
+    "find . -name '*.py' -o -name \"*.md\"",
+    "grep -i x a | sed -n 1p",
+]
+
+PROMPTED_SHELL = [
+    "gh pr list",
+    "go test ./...",
+    "mkdir x",
+    "cp a b",
+    "npm test",
+    "python3 -c 'print(1)'",
+    "xargs rm",
+    "echo hi > out.txt",
+    "echo hi >> out.txt",
+    "echo hi 2> err.txt",
+    "echo hi >/dev/null.txt",
+    "cat <<EOF\nx\nEOF",
+    "cat <<< x",
+    "diff <(ls a) <(ls b)",
+    "echo `id`",
+    "echo \"`id`\"",
+    "echo $(mkdir x)",
+    "echo \"a $(mkdir x) b\"",
+    "echo \"unterminated",
+    "ls; (mkdir x)",
+    "PATH=/x mkdir y",
+    "if mkdir x; then echo; fi",
+    "$CMD --version",
+    "\"$CMD\" --version",
+    "./tool",
+    "/opt/homebrew/bin/gh auth status",
+    "git push",
+    "git commit -m x",
+    "git -c core.pager=x log",
+    "git branch -D main",
+    "git remote add o u",
+    "git worktree add ../x",
+    "git stash",
+    "sed -i s/a/b/ a.py",
+    "sed -ni 1p a.py",
+    "sed --in-place s/a/b/ a.py",
+    "find . -delete",
+    "find . -exec rm {} ;",
+    "find . -fprint out",
+    "sort -o out a",
+    "sort --output=out a",
+    "rg --pre ./x pattern",
+    "awk 'BEGIN{system(\"id\")}'",
+    "awk 'BEGIN{\"id\" | getline x; print x}'",
+    "awk 'BEGIN{print \"x\" | \"sh\"}'",
+    "find . '-exec' id ;",
+    "find . -ex''ec id ;",
+    "find . -ex\\ec id ;",
+    "git grep -Osh x",
+    "git grep --open-files-in-pager=sh x",
+    "git diff --ext-diff",
+    "git log -p --textconv",
+    "rg --hostname-bin ./x pattern",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor git status",
+    "PATH=/x cat a",
+    "GIT_EXTERNAL_DIFF=x; git diff",
+    "cat(){ cat|cat& };cat",
+    "f () { ls; }; f",
+    "sleep 9 & echo",
+    "ls & ls",
+    "cat ~/.terraform.d/credentials.tfrc.json",
+    "cat .env",
+    "cat \"$HOME/.ssh/id_rsa\"",
+    "git show HEAD:.env",
+    "git show HEAD:deploy/prod.ENV",
+    "cat '/home/u/Library/Application Support/usql/config.yaml'",
+    "cat ~/.config/gcloud/x",
+    "# no-sandbox\ncat a.py",
+]
+
+SANDBOXED_PYTHON = [
+    "import json\nprint(json.load(open('a.json')))",
+    "import os, re, glob\nfor p in glob.glob('*.py'): print(os.path.getsize(p), re.compile('x'))",
+    "import ast; ast.literal_eval('1'); 'a'.replace('a', 'w')",
+    "open('a', 'rb').read().split(b',')",
+    "print(open(os.path.join('a', 'b')).read().count('w'))",
+]
+
+PROMPTED_PYTHON = [
+    "open('a', 'w')",
+    "open(os.path.join('a', 'b'), mode='a+')",
+    "Path('a').open('x')",
+    "open('a', 'r+b')",
+    "Path('a').write_text('x')",
+    "Path('a').unlink()",
+    "os.remove('a')",
+    "os.system('id')",
+    "from os import system",
+    "shutil.rmtree('a')",
+    "import subprocess",
+    "import os as o",
+    "asyncio.create_subprocess_exec('id')",
+    "import urllib.request",
+    "import socket",
+    "import ctypes",
+    "from cffi import FFI",
+    "import importlib",
+    "__import__('os')",
+    "eval('1')",
+    "exec (code)",
+    "open('.env').read()",
+    "# no-sandbox\nprint(1)",
+]
+
+
+@pytest.fixture
+def sandbox(project, monkeypatch):
+    monkeypatch.setattr(hook, "_sandbox_available", lambda: True)
+    (project / "agents").mkdir()
+    (project / "agents" / "reviewer.md").write_text("x\n")
+    return project
+
+
+def decide(cwd, **tool_input):
+    data = request()
+    data["cwd"] = str(cwd)
+    data["tool_input"] = {"language": "shell", **tool_input}
+    return hook.decide(data)
+
+
+def rewritten_argv(decision):
+    lines = decision["updatedInput"]["code"].split("\n", 1)
+    assert lines[0].startswith("# ")
+    return shlex.split(lines[1])
+
+
+@pytest.mark.parametrize("params", SCREENSHOTS)
+def test_screenshot_is_sandboxed(params, sandbox):
+    decision = decide(sandbox, **params)
+    assert decision is not None and decision["behavior"] == "allow"
+    assert rewritten_argv(decision)[-2:] == ["shell", params["code"]]
+
+
+@pytest.mark.parametrize("code", SANDBOXED_SHELL)
+def test_shell_is_sandboxed(code, sandbox):
+    assert decide(sandbox, code=code) is not None
+
+
+@pytest.mark.parametrize("code", PROMPTED_SHELL)
+def test_shell_still_prompts(code, sandbox):
+    assert decide(sandbox, code=code) is None
+
+
+@pytest.mark.parametrize("code", SANDBOXED_PYTHON)
+def test_python_is_sandboxed(code, sandbox):
+    assert rewritten_argv(decide(sandbox, language="python", code=code))[-2:] == ["python", code]
+
+
+@pytest.mark.parametrize("code", PROMPTED_PYTHON)
+def test_python_still_prompts(code, sandbox):
+    assert decide(sandbox, language="python", code=code) is None
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"language": "javascript", "code": "1"},
+        {"code": "ls", "background": True},
+        {"code": "ls", "unknown": 1},
+        {"code": ""},
+        {"code": "echo a\0b"},
+        {"code": "ls", "file": ".env"},
+        {"code": "ls", "file": "/dev/disk0"},
+        {"code": "ls", "file": 3},
+        {"code": "ls " + "a" * (64 * 1024)},
+    ],
+)
+def test_sandbox_route_keeps_request_validation(tool_input, sandbox):
+    assert decide(sandbox, **tool_input) is None
+
+
+def test_rewrite_keeps_other_fields_and_round_trips_quotes_and_newlines(sandbox):
+    code = """echo 'a "b"'\necho "it's $HOME" \\\n  done"""
+    decision = decide(sandbox, code=code, file="agents/reviewer.md", intent="i", summary=True, timeoutMs=5)
+    updated = decision["updatedInput"]
+    assert {k: v for k, v in updated.items() if k != "code"} == {
+        "language": "shell", "file": "agents/reviewer.md", "intent": "i", "summary": True, "timeoutMs": 5,
+    }
+    assert rewritten_argv(decision) == [
+        sys.executable, "-I", str(HOOK_PATH.parent / "context_mode_sandbox.py"), "shell", code,
+    ]
+    assert updated["code"].startswith("""# echo 'a "b"'\n""")
+
+
+@pytest.mark.parametrize("tool", ["ctx_search", "ctx_stats"])
+def test_read_only_tools_are_not_rewritten(tool, sandbox):
+    data = request()
+    data["tool_name"] = f"mcp__plugin_context-mode_context-mode__{tool}"
+    data["tool_input"] = {}
+    assert hook.decide(data) == {"behavior": "allow"}
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not os.access("/usr/bin/sandbox-exec", os.X_OK),
+    reason="needs macOS sandbox-exec",
+)
+def test_hook_on_macos_prints_the_rewrite():
+    env = {**_CLEAN_ENV, OPT_IN: "1"}
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH)], input=encode(request()), capture_output=True, env=env, timeout=10
+    )
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["hookEventName"] == "PermissionRequest"
+    assert output["decision"]["updatedInput"]["code"].startswith("# echo safe\n")

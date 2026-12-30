@@ -3,7 +3,7 @@
 ## Opt-in context-mode approval
 
 Claude Code users on macOS or Linux can opt in to a `PermissionRequest` hook that
-approves read-only context-mode calls in every permission mode. It is disabled by
+answers context-mode permission prompts for read-only calls. It is disabled by
 default. Start Claude Code with:
 
 ```sh
@@ -14,12 +14,78 @@ To disable it, unset the variable and restart Claude Code. No settings are edite
 The hook needs Python 3.8 or newer and an installed context-mode server. Pi does
 not use this Claude Code permission hook.
 
-`ctx_search` and `ctx_stats` are always approved: context-mode declares them
-read-only. `ctx_doctor` is not, because it performs a repair write. `ctx_execute`
-is approved only for foreground `shell` code, with no `file` field, made of the
-commands below.
+The hook runs only when Claude Code is about to prompt. A call that auto mode's
+classifier or a `permissions.allow` rule has already approved runs as before,
+with no sandbox. Plan mode can prompt despite an allow rule.
 
-### Approved example
+`ctx_search` and `ctx_stats` are always approved: context-mode declares them
+read-only. `ctx_doctor` is not, because it performs a repair write. What happens
+to `ctx_execute` depends on the platform.
+
+### macOS: run it in a sandbox
+
+Where `/usr/bin/sandbox-exec` exists, the hook approves a call and rewrites it to
+run under [`hooks/context_mode_readonly.sb`](../hooks/context_mode_readonly.sb).
+The kernel then enforces read-only:
+
+- No file can be written except `/dev/null`, and there is no network, including
+  unix sockets.
+- `osascript`, `open`, `launchctl`, `security`, `defaults`, `pbcopy`, `pbpaste`
+  and setuid programs such as `ps` cannot be run. Neither can `perl`, `ruby`,
+  `node`, `bun`, `deno`, `swift`, `php` or `luajit`, nor, from shell code,
+  `python`. Other processes cannot be signalled.
+- Credential files cannot be read, by any name or through a symlink: the list
+  [below](#credentials), plus `.claude.json`, shell and database history,
+  keychains and browser profiles.
+- The code gets only `PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_*`, `TZ` and
+  `CTX_FILE` from the environment.
+
+When the sandbox blocks something, the output ends with a `[sandbox]` notice.
+Code whose first line is `# no-sandbox` is left to the prompt.
+
+Text matching only decides whether to prompt. Foreground `shell` and `python` are
+sandboxed, with or without `file`. These still prompt:
+
+- Shell with a command outside the hook's list of readers (`gh`, `go`, `mkdir`,
+  `cp`, `npm`, `xargs` and `python3` are not on it), a `git` subcommand that
+  writes or uses the network, `sed -i`, `find -exec` or `-delete`, `sort -o`,
+  `git grep -O`, `--ext-diff`, `--textconv`, `rg --pre`, awk's `system(`,
+  `getline` or pipe to a string, assigning `PATH`, `GIT_*` or a pager, a function
+  definition, a background `&`, a redirect to a file, a heredoc, a backtick or
+  process substitution.
+- Python that mentions writing files, the network, subprocesses, `ctypes`,
+  `cffi`, `importlib`, `__import__`, `eval` or `exec`.
+- Either one when it names a credential file, because `git show HEAD:.env` reads
+  git objects, which path rules cannot see.
+- Other languages, background runs and unknown fields.
+
+**Limits of the sandbox:**
+
+- **Other processes' environments are not protected.** macOS does not check the
+  call that reads them against a sandbox profile. Code written to get past the
+  matching above can print the arguments and environment of your other processes,
+  Claude Code's included, with any tokens in them, into the conversation. Do not
+  enable this if you might run it on content that tries to make the model do so.
+- Any non-credential file you can read may be printed into the conversation,
+  including by a recursive search.
+- An existing hard link to a credential file bypasses the path rules.
+- The notice depends on the blocked program reporting the failure. `2>/dev/null`
+  hides it, and a program that says nothing, such as `curl -s`, shows no notice.
+  macOS awk gives no reason, so any file it cannot open raises the notice.
+- context-mode checks your `Bash(...)` deny and ask rules against the rewritten
+  code, which shows it only the runner command.
+- A secret committed to git can be printed by `git show`, `log -p` or
+  `cat-file` without naming its file.
+- Resource use is not limited.
+- Apple has deprecated `sandbox-exec`.
+
+### Linux: approve listed commands
+
+Without a sandbox, `ctx_execute` is approved only for foreground `shell` code,
+with no `file` field, made of the commands below. The same applies on macOS if
+`sandbox-exec` is missing.
+
+#### Approved example
 
 ```sh
 git log --oneline -5 | head -c 400
@@ -43,6 +109,8 @@ repetitions and backreferences in a `grep`, `git` or `find` pattern, numbers ove
 not listed: a flag missing from the list costs a prompt, while one missing from a
 denylist would permit a write.
 
+#### Credentials
+
 **Credential operands are refused**, after symlinks are resolved and including the
 path in `rev:path`: `.env*`, anything under `.ssh`, `.aws`, `.gnupg`, `.kube` or
 `.docker`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.usqlpass`, `.my.cnf`,
@@ -51,7 +119,7 @@ name, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `gh/hosts.yml`, the `usql`
 and `gcloud` config folders, `/proc`, `/.vol`, `/.nofollow` and `/.resolve`. Devices and FIFOs are refused too. `Read(...)` deny rules do not inspect
 paths inside `ctx_execute` code, so this list is the hook's own.
 
-**Security boundary:** this is not a sandbox or confidentiality filter. It checks
+**Security boundary on Linux:** this is not a sandbox or confidentiality filter. It checks
 only the operands you can see in the command. A search or diff can still print a
 secret that sits in a tracked or unlisted file, and any other file you can read,
 inside or outside the workspace, qualifies. Output size is not limited, and

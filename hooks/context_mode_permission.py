@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Conservative classifier for context-mode approval.
+"""Approval for context-mode calls.
 
-Every allowed command and flag is listed: one flag missed by a denylist would
-permit a write, while one missed here only costs a prompt.
+Where macOS sandbox-exec exists, a call that looks read-only is rewritten to run
+in a sandbox, and the kernel enforces it: the matching only decides whether to
+prompt. Elsewhere nothing enforces it, so a conservative classifier decides.
+Every command and flag the classifier allows is listed: one flag missed by a
+denylist would permit a write, while one missed here only costs a prompt.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 
 PREFIX = "mcp__plugin_context-mode_context-mode__"
@@ -217,7 +221,7 @@ SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker"}
 SECRET_NAMES = {
     ".netrc", ".npmrc", ".pypirc", ".pgpass", ".usqlpass", ".git-credentials", ".vault-token",
     ".my.cnf", "credentials", "credentials.json", ".credentials.json", "credentials.toml",
-    "application_default_credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    "application_default_credentials.json", "credentials.tfrc.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
 }
 SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
 INODE_PREFIXES = {".vol", ".nofollow", ".resolve"}
@@ -571,7 +575,244 @@ def is_read_only_shell(code: str, cwd: object = None) -> bool:
         return False
 
 
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "context_mode_sandbox.py")
+# As a first line, asks the user to run the call without the sandbox.
+NO_SANDBOX = "# no-sandbox"
+
+READERS = set(OPTIONS) | {
+    "[", "[[", ":", "awk", "basename", "break", "cd", "column", "comm", "continue", "date", "diff",
+    "dirname", "du", "echo", "exit", "false", "file", "find", "fold", "git", "jq", "md5", "nl",
+    "paste", "printf", "pwd", "read", "readlink", "realpath", "rev", "rg", "sed", "seq", "set",
+    "shasum", "stat", "tac", "test", "tr", "true",
+}
+KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time"}
+GIT_READS = set(GIT) | {
+    "cat-file", "check-ignore", "describe", "diff-tree", "for-each-ref", "ls-tree", "merge-base",
+    "name-rev", "reflog", "rev-list", "shortlog", "show-ref",
+}
+# Subcommands that also write are approved only in these forms.
+GIT_LISTINGS = {
+    "branch": {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--show-current", "--verbose"},
+    "remote": {"-v", "--verbose"},
+}
+# Variables that make a later command run a program.
+RISKY_ASSIGNMENT = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)="
+# Arguments that write, or run another program.
+RISKY_ARGUMENTS = {
+    "find": r"-(delete|exec|execdir|ok|okdir|fls|fprint.*)",
+    "git": r"-[A-Za-z]*O.*|--open-files-in-pager.*|--ext-diff|--textconv",
+    "rg": r"--(pre|hostname-bin)(=.*)?",
+    "sed": r"-[A-Za-z]*i.*|--in-place.*",
+    "sort": r"-[A-Za-z]*o.*|--output.*",
+}
+# Obvious writes, network and subprocesses, and the ways to make a raw system call:
+# the sandbox cannot stop one of those from reading another process's environment.
+PYTHON_PROMPTS = re.compile(
+    r"""subprocess|socket|urllib|requests|httpx|http\.client|ftplib|smtplib|multiprocessing
+    |webbrowser|ctypes|cffi|importlib|__import__|\b(?:eval|exec)\s*\(|\bpty\b|\bfrom\s+os\s+import\b
+    |\bimport\s+os\s+as\b
+    |\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*|remove\w*|unlink|rmdir
+        |rename\w*|replace|makedirs|mkdir|chmod|chown|symlink|link|truncate|kill\w*|putenv)\b
+    |\bshutil\s*\.\s*(?:rmtree|copy\w*|move|make_archive|unpack_archive|chown)\b
+    |\.(?:write_text|write_bytes|unlink|rmdir|mkdir|touch|symlink_to|hardlink_to|rmtree)\s*\(
+    |\bopen\s*\([^\n]*,\s*(?:mode\s*=\s*)?["'](?:[rbt]*[wax]|r[bt]*\+)[bt+]*["']
+    |\.open\s*\(\s*(?:mode\s*=\s*)?["'](?:[rbt]*[wax]|r[bt]*\+)[bt+]*["']""",
+    re.VERBOSE,
+)
+
+
+def _sandbox_available() -> bool:
+    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+
+
+def _plain(text: str) -> str:
+    """Quoted text with anything that could end a word or a command replaced by "_"."""
+    return re.sub(r"[^A-Za-z0-9_=./-]", "_", text)
+
+
+def _skeletons(code: str) -> list[str] | None:
+    """The code and each $( ) in it, with quotes removed and quoted punctuation replaced by "_".
+
+    This finds command names to route on. It is not a shell parser, and does not
+    need to be one: the sandbox is what stops a write.
+    """
+    finished: list[str] = []
+    # [text so far, inside double quotes, parenthesis depth]
+    stack: list[list] = [[[], False, 0]]
+    i = 0
+    while i < len(code):
+        frame = stack[-1]
+        out, quoted, depth = frame
+        char = code[i]
+        if char == "\\":
+            if code[i + 1 : i + 2] != "\n":
+                out.append(_plain(code[i + 1 : i + 2]))
+            i += 2
+            continue
+        if char == "`":
+            return None
+        if code.startswith(("$((", "${"), i):
+            end = code.find("))" if code[i + 1] == "(" else "}", i)
+            if end < 0 or "$(" in code[i + 2 : end] or "`" in code[i:end]:
+                return None
+            out.append("_")
+            i = end + (2 if code[i + 1] == "(" else 1)
+            continue
+        if code.startswith("$(", i):
+            out.append("_")
+            stack.append([[], False, 0])
+            i += 2
+            continue
+        if char == '"':
+            frame[1] = not quoted
+        elif quoted:
+            out.append(_plain(char))
+        elif char == "'":
+            end = code.find("'", i + 1)
+            if end < 0:
+                return None
+            out.append(_plain(code[i + 1 : end]))
+            i = end
+        elif char == "#" and (i == 0 or code[i - 1] in " \t\n;&|()"):
+            end = code.find("\n", i)
+            i = len(code) if end < 0 else end
+            continue
+        elif code.startswith(("<(", ">("), i):
+            return None
+        elif char == "(":
+            # "name()" defines a function, which can call itself without end.
+            if code[i + 1 :].lstrip().startswith(")"):
+                return None
+            frame[2] += 1
+            out.append("\n")
+        elif char == ")" and not depth and len(stack) > 1:
+            finished.append("".join(stack.pop()[0]))
+        elif char == ")":
+            frame[2] = max(0, depth - 1)
+            out.append("\n")
+        else:
+            out.append(char)
+        i += 1
+    if len(stack) != 1 or stack[0][1]:
+        return None
+    return finished + ["".join(stack[0][0])]
+
+
+def _git_routes(args: list[str]) -> bool:
+    while args[:1] == ["--no-pager"] or args[:1] == ["-C"]:
+        args = args[1:] if args[0] == "--no-pager" else args[2:]
+    if not args:
+        return False
+    name, rest = args[0], args[1:]
+    if name in GIT_LISTINGS:
+        return set(rest) <= GIT_LISTINGS[name]
+    if name in ("stash", "worktree"):
+        return rest[:1] == ["list"] or (name == "stash" and rest[:1] == ["show"])
+    return name in GIT_READS
+
+
+def _routes_shell(code: str) -> bool:
+    skeletons = _skeletons(code)
+    if skeletons is None:
+        return False
+    # awk runs other programs through system(), getline and a pipe to a string.
+    if re.search(r"""\bsystem\s*\(|\bgetline\b|\bprintf?\b[^\n;{}'|]*\|&?\s*\"""", code):
+        return False
+    for text in skeletons:
+        # Duplicating a descriptor and discarding output write no file.
+        text = re.sub(r"[0-9]*>&[0-9]|(?:[0-9]+|&)?>{1,2}[ \t]*/dev/null(?![^ \t\n;&|<>])", " ", text)
+        # A lone "&" starts a background job.
+        if ">" in text or "<<" in text or re.search(r"(?<![&|<])&(?![&>])", text):
+            return False
+        for segment in re.split(r"[;&|\n]+", re.sub(r"<[ \t]*[^ \t\n;&|<>]*", " ", text)):
+            words = segment.split()
+            while words and (words[0] in KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[0])):
+                if re.match(RISKY_ASSIGNMENT, words[0]):
+                    return False
+                words = words[1:]
+            if not words or words[0] == "for":
+                continue
+            directory, _, name = words[0].rpartition("/")
+            if (directory and directory not in ("/bin", "/usr/bin")) or (name or "[") not in READERS:
+                return False
+            if name == "git" and not _git_routes(words[1:]):
+                return False
+            risky = RISKY_ARGUMENTS.get(name)
+            if risky and any(re.fullmatch(risky, word) for word in words[1:]):
+                return False
+    return True
+
+
+def _names_credential(code: str) -> bool:
+    # "git show HEAD:.env" reads git objects, which the sandbox's path rules cannot see.
+    if any(folder in code.lower() for folder in SECRET_FOLDERS):
+        return True
+    return any(_credential(word) for word in re.split(r"""[\s'"`;|&()<>=:{},\[\]]+""", code))
+
+
+def _sandboxed_input(request: dict) -> dict | None:
+    """The tool input rewritten to run in the sandbox, or None to prompt."""
+    params = request.get("tool_input")
+    if not isinstance(params, dict):
+        return None
+    language = params.get("language")
+    code = _request_code(params, {"file"})
+    if code is None or language not in ("shell", "python") or "\0" in code:
+        return None
+    first = code.lstrip("\n").split("\n", 1)[0]
+    if first.strip() == NO_SANDBOX or _names_credential(code):
+        return None
+    if "file" in params:
+        path = params["file"]
+        if not isinstance(path, str) or not _safe_path(path, _project_dirs(request.get("cwd"))):
+            return None
+    if language == "shell" and not _routes_shell(code):
+        return None
+    if language == "python" and PYTHON_PROMPTS.search(code):
+        return None
+    runner = " ".join(shlex.quote(part) for part in (sys.executable, "-I", RUNNER, language))
+    label = "".join(char for char in first if char.isprintable())[:120]
+    return dict(params, language="shell", code=f"# {label}\n{runner} {shlex.quote(code)}")
+
+
+def decide(request: object) -> dict | None:
+    """The PermissionRequest decision, or None to leave the prompt to the user."""
+    if (
+        not _sandbox_available()
+        or not isinstance(request, dict)
+        or request.get("tool_name") != TOOL
+    ):
+        return {"behavior": "allow"} if approves(request) else None
+    if request.get("hook_event_name") != "PermissionRequest":
+        return None
+    updated = _sandboxed_input(request)
+    return None if updated is None else {"behavior": "allow", "updatedInput": updated}
+
+
+def _request_code(params: dict, extra_fields: set[str]) -> str | None:
+    """The code of a well-formed ctx_execute input, or None."""
+    fields = {"language", "code", "intent", "timeoutMs", "summary", "background"}
+    if set(params) - fields - extra_fields:
+        return None
+    code = params.get("code")
+    if not isinstance(code, str) or not code or len(code.encode("utf-8")) > CODE_LIMIT:
+        return None
+    if "intent" in params and not isinstance(params["intent"], str):
+        return None
+    if "summary" in params and type(params["summary"]) is not bool:
+        return None
+    if "background" in params and params["background"] is not False:
+        return None
+    if "timeoutMs" in params and (
+        type(params["timeoutMs"]) is not int or not 1 <= params["timeoutMs"] <= 600000
+    ):
+        return None
+    return code
+
+
 def approves(request: object) -> bool:
+    """Whether the classifier alone, with no sandbox, may approve the call."""
     if not isinstance(request, dict):
         return False
     if request.get("hook_event_name") != "PermissionRequest":
@@ -580,34 +821,10 @@ def approves(request: object) -> bool:
     params = request.get("tool_input")
     if tool in READ_ONLY_TOOLS:
         return isinstance(params, dict)
-    if tool != TOOL or not isinstance(params, dict) or set(params) - {
-        "language",
-        "code",
-        "intent",
-        "timeoutMs",
-        "summary",
-        "background",
-    }:
+    if tool != TOOL or not isinstance(params, dict) or params.get("language") != "shell":
         return False
-    code = params.get("code")
-    if (
-        params.get("language") != "shell"
-        or not isinstance(code, str)
-        or not code
-        or len(code.encode("utf-8")) > CODE_LIMIT
-    ):
-        return False
-    if "intent" in params and not isinstance(params["intent"], str):
-        return False
-    if "summary" in params and type(params["summary"]) is not bool:
-        return False
-    if "background" in params and params["background"] is not False:
-        return False
-    if "timeoutMs" in params and (
-        type(params["timeoutMs"]) is not int or not 1 <= params["timeoutMs"] <= 600000
-    ):
-        return False
-    return is_read_only_shell(code, request.get("cwd"))
+    code = _request_code(params, set())
+    return code is not None and is_read_only_shell(code, request.get("cwd"))
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -635,10 +852,10 @@ def main() -> int:
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
         )
-        if approves(request):
-            print(
-                '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
-            )
+        decision = decide(request)
+        if decision is not None:
+            output = {"hookEventName": "PermissionRequest", "decision": decision}
+            print(json.dumps({"hookSpecificOutput": output}, separators=(",", ":")))
     except Exception:
         pass
     return 0

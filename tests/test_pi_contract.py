@@ -1763,6 +1763,7 @@ HOOK_PI_STATUS = {
     "secret_guard.py": "wired",
     "handoff_guard.py": "n/a",
     "context_mode_permission.py": "n/a",
+    "context_mode_sandbox.py": "n/a",
     "peer_isolation_guard.py": "n/a",
     "workflow_resume_hint.sh": "wired",
     "memory_hint.sh": "wired",
