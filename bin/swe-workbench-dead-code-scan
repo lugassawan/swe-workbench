@@ -96,6 +96,7 @@ EXCLUDED_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "dist", "build", "out",
     ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     "target", "coverage", ".superpowers", ".rimba", ".claude", ".cache",
+    ".idea", ".gradle", ".vscode", ".settings",  # IDE and tool state lists class paths
 }
 
 JVM_EXTS = {".java", ".kt"}
@@ -115,6 +116,7 @@ UNANALYSED_LANGUAGES = {
 REFERENCE_ONLY_EXTS = {
     ".groovy", ".scala", ".xml", ".properties", ".yaml", ".yml", ".kts", ".gradle", ".conf", ".json",
     ".html", ".xhtml", ".jsp", ".jspx", ".ftl", ".ftlh", ".ftlx", ".vm", ".fxml", ".bpmn", ".tld", ".pro",
+    ".mustache", ".peb", ".jte", ".kte", ".tag", ".tagx", ".tpl", ".jelly", ".graphqls", ".drl",
 }
 # Anything under META-INF (services, factories, …) and Play's `conf/routes`.
 META_INF_RE = re.compile(r"(?:^|/)(?:META-INF/.+|conf/(?:[\w-]+\.)?routes)$")
@@ -437,6 +439,7 @@ class _JvmWalk:
 
     def _reset(self) -> None:
         self.annotations: list[str] = []
+        self.registering = False  # a flag: `_field` asks at every `=` and `,`
         self.modifiers: set[str] = set()
         self.start: int | None = None
         self.assigned = False
@@ -535,6 +538,7 @@ class _JvmWalk:
             return j  # not a name: `_step` must still see it, or bracket counts drift
         if not self.paren:
             self.annotations.append(name)
+            self.registering |= name not in JVM_NON_REGISTERING
         elif self.pending and self.pending.hit and name not in JVM_NON_REGISTERING:
             self.pending.hit.registered = True  # injected or bound constructor parameters
         return j + 1
@@ -644,7 +648,7 @@ class _JvmWalk:
         return j
 
     def _registers(self) -> bool:
-        return any(a not in JVM_NON_REGISTERING for a in self.annotations)
+        return self.registering
 
     def _emit(self, name: str, kind: str, i: int) -> DefHit:
         hit = DefHit(name, kind, self.rel, self._line(i), registered=self._registers())
@@ -1247,6 +1251,18 @@ def _reference_index(records: list[FileRecord]) -> tuple[dict, dict, dict]:
 def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
     index, dynamic_index, by_rel = _reference_index(records)
     rows: list[dict] = []
+
+    @functools.lru_cache(maxsize=None)
+    def users(name: str, jvm: bool) -> tuple[set[str], set[str]]:
+        """(production, test) files using `name` by plain reference, computed once
+        per name: common method names appear in nearly every file."""
+        refs = {
+            rel for rel in index.get(name, set())
+            if name not in by_rel[rel].dynamic and (jvm or not (_is_jvm(rel) or _is_reference_only(rel)))
+        }
+        tests = {rel for rel in refs if _is_test_path(rel)}
+        return refs - tests, tests
+
     for record in records:
         if _is_test_path(record.relpath):
             # Test files are harness code the runner invokes by name; skip their defs.
@@ -1256,18 +1272,16 @@ def classify(records: list[FileRecord], entries: EntryPoints) -> list[dict]:
             if entry_decision is not None:
                 rows.append(_row(hit, *entry_decision, False, []))
                 continue
-            cross = _visible_refs(index.get(hit.name, set()), record.relpath)
-            normal_refs = {rel for rel in cross if hit.name not in by_rel[rel].dynamic}
-            dyn_refs = cross & dynamic_index.get(hit.name, set())
-            references: list[dict] = []
-            test_only = False
-            if hit.self_used or any(not _is_test_path(rel) for rel in normal_refs):
+            if hit.self_used:
                 continue  # used by production code somewhere (or self) — not a finding
-            if normal_refs:
-                test_only = True  # only test-path files reference it repo-wide
-                references = [
-                    {"path": rel, "reason": "test"} for rel in sorted(normal_refs)
-                ]
+            production, tests = users(hit.name, _is_jvm(record.relpath))
+            if len(production) > 1 or (production and record.relpath not in production):
+                continue
+            dyn_refs = _visible_refs(index.get(hit.name, set()), record.relpath) & dynamic_index.get(hit.name, set()) \
+                if hit.name in dynamic_index else set()
+            test_refs = sorted(tests - {record.relpath})
+            test_only = bool(test_refs)  # only test-path files reference it repo-wide
+            references = [{"path": rel, "reason": "test"} for rel in test_refs]
 
             keep_class, keep_reason = _safe_keep_decision(hit, record, dyn_refs, entries.symbols)
             rows.append(_row(hit, keep_class, keep_reason, test_only, references))

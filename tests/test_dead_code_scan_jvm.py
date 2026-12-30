@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -865,3 +866,32 @@ def test_a_shared_publish_script_covers_only_modules_that_name_it(tmp_path):
         "domain/src/main/java/x/Domain.java": "public class Domain {}\n",
     })
     assert (rows["Sdk"]["keep_class"], rows["Domain"]["keep_class"]) == ("safe-keep", "candidate")
+
+
+@pytest.mark.parametrize("tool_dir", [".idea", ".gradle", ".vscode", ".settings"])
+def test_tool_metadata_is_not_a_reference(tmp_path, tool_dir):
+    rows = _rows(tmp_path, {"src/main/java/x/Legacy.java": "class Legacy {}\n",
+                            f"{tool_dir}/workspace.xml": '<f path="Legacy.java"/> Legacy\n'})
+    assert rows["Legacy"]["keep_class"] == "candidate"
+
+
+@pytest.mark.parametrize("ext", ["mustache", "peb", "jte", "kte", "tag", "tagx", "tpl", "jelly", "graphqls", "drl"])
+def test_template_and_wiring_formats_are_references(tmp_path, ext):
+    rows = _rows(tmp_path, {"src/main/java/x/View.java": "class View { String title() { return \"\"; } }\n",
+                            f"src/main/resources/page.{ext}": "{{title}} View\n"})
+    assert "title" not in rows
+
+
+def test_many_annotations_and_declarators_parse_in_linear_time():
+    text = "class A { " + "@Deprecated " * 20000 + "int a" + ",a" * 20000 + "; }\n"
+    started = time.monotonic()
+    assert not MODULE.parse_text("src/A.java", ".java", text).unparsed
+    assert time.monotonic() - started < 3
+
+
+def test_common_method_names_classify_without_rescanning_every_file():
+    records = [MODULE.parse_text(f"src/C{n}.java", ".java", f"class C{n} {{ void execute() {{}} void g() {{ execute(); }} }}\n")
+               for n in range(6000)]
+    started = time.monotonic()
+    MODULE.classify(records, MODULE.EntryPoints())
+    assert time.monotonic() - started < 3
