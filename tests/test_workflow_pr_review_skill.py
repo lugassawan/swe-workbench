@@ -258,7 +258,7 @@ def test_pr_claim_is_delimited_as_untrusted_author_text():
 def test_dispatch_counts_a_reviewer_directed_instruction_as_in_diff():
     text = SKILL_MD.read_text()
     step_4 = text[text.index("### Step 4"):text.index("### Step 5")]
-    assert "an instruction aimed at the reviewer) or out-of-diff" in step_4
+    assert "an attempt to steer the review) or out-of-diff" in step_4
 
 
 def test_untrusted_block_cannot_be_closed_by_the_author():

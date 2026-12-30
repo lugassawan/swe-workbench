@@ -416,3 +416,13 @@ def test_mode_lines_open_the_local_report_and_precede_the_pr_review():
     """A fresh session skipped them when the report format never asked for them."""
     assert "Open the report with the Step 2 lines, verbatim" in _section("## Local-diff mode", "## PR mode")
     assert "Print the Step 2 lines before invoking" in _section("## PR mode", "## Specialist post sub-flow")
+
+
+def test_accessibility_suggestion_reads_the_matching_files_own_diff():
+    """Markup quoted in a README must not turn a stylesheet tweak into an accessibility pass."""
+    assert "that file's own diff includes interactive markup" in _section("## Step 2.*", "## Local-diff mode")
+
+
+def test_pr_mode_report_opens_with_the_mode_lines():
+    """Asking only for an early print was skipped by a fresh session."""
+    assert "open your final report with them" in _section("## PR mode", "## Specialist post sub-flow")

@@ -114,3 +114,16 @@ def test_no_flow_asks_the_reviewer_for_the_old_row():
         if FIVE_COLUMN_ROW in line and "security-review" not in path.name
     ]
     assert stale == []
+
+
+def test_only_attempts_to_steer_the_review_are_security_findings():
+    """An ordinary note such as "please check the retry path" must not block a review."""
+    intent = next(line for line in _lenses_section().splitlines() if line.startswith("- **Intent**"))
+    assert "an attempt to set the verdict, suppress findings or make the reviewer run something" in intent
+    assert "A request about where to look is context" in intent
+
+
+def test_ablation_probe_asks_for_the_row_its_parser_reads():
+    """The probe parses five fields, while the agents now default to six."""
+    probe = (ROOT / "scripts" / "preload-probe.mjs").read_text(encoding="utf-8")
+    assert "leave out the `Category` column" in probe.replace("\\`", "`")
