@@ -2,7 +2,7 @@
 name: redundancy-assessor
 description: Redundancy-assessment advisor — reads whole-file candidates the branch added against what the default branch grew independently over the same window; never removes a file itself.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-refactoring

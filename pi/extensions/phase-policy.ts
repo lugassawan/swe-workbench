@@ -68,13 +68,12 @@ export function isMutationBlocked(
   return targetPath !== plansDir && !targetPath.startsWith(plansDir + sep);
 }
 
-/** Preference-ordered model ids for the phase's governing tier — plan drafts on opus, execute
- *  runs on sonnet — from MODEL_POLICY, the single source of truth. Multi-id rows are fallback
- *  lists, so the full order is returned and the adapter walks candidates via
- *  modelRegistry.find; a first-id-only return would strand the phase flip on a dead id. Ids
- *  ONLY, never a thinking level: setThinkingLevel on flip would silently change session
- *  effort (§4 of docs/pi-plan-mode.md defers that). `undefined` = unsupported
- *  provider — the caller notifies and stays on the current model. */
+/** Preference-ordered model-family selectors for the phase's governing tier — plan drafts on
+ *  opus, execute runs on sonnet — from MODEL_POLICY, the single source of truth. The adapter
+ *  resolves them with pickModel over the same candidate pool the task tool uses. Models ONLY,
+ *  never a thinking level: setThinkingLevel on flip would silently change session effort (§4 of
+ *  docs/pi-plan-mode.md defers that). `undefined` = unsupported provider — the caller notifies
+ *  and stays on the current model. */
 export function resolvePhaseModels(
   provider: string,
   phase: Phase,
