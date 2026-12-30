@@ -76,7 +76,7 @@ A suggested pass runs only when the user re-invokes with that explicit `--mode`.
    - If both are empty, run `git diff origin/main...HEAD` (or `origin/master...HEAD`).
 2. Detect ticket references: check `git rev-parse --abbrev-ref HEAD` and `git log --oneline -5` for ticket keys (`[A-Z]+-\d+`), `atlassian.net` URLs, Confluence wiki URLs, or GitHub issue/PR refs. If found, invoke `swe-workbench:ticket-context` and prepend its summary.
 3. Invoke the **resolved auditor** (from Step 2) with the diff and ask for a prioritized report. Do not instruct the agent to emit a Decision footer — local-diff mode output is unchanged.
-4. Organize findings by severity, highest first:
+4. Open the report with the Step 2 lines, verbatim: the mode line, then any `Deeper pass available:` lines. Then organize findings by severity, highest first:
    - **Critical** — data loss, security breach, production outage risk.
    - **High** — correctness bugs, broken contracts, missing auth/validation.
    - **Medium** — design smells, SOLID violations, maintainability risks.
@@ -90,7 +90,7 @@ Ground judgements in SOLID and Clean Architecture principles. Do not nitpick for
 
 ## PR mode
 
-**When `--mode` is absent or `--mode general`:** invoke `swe-workbench:workflow-pr-review` via the `Skill` tool with `MODE=auto`, passing the resolved PR number and `$APPROVE_OVER_OPEN_THREADS` (parsed in Step 1 item 0 above, possibly empty). The skill self-detects first-pass vs. followup by checking whether this reviewer already has a review on the PR and whether it's still open — `--check-followup <N>` below remains available as an explicit override that always forces `MODE=followup`.
+**When `--mode` is absent or `--mode general`:** Print the Step 2 lines before invoking anything. Then invoke `swe-workbench:workflow-pr-review` via the `Skill` tool with `MODE=auto`, passing the resolved PR number and `$APPROVE_OVER_OPEN_THREADS` (parsed in Step 1 item 0 above, possibly empty). The skill self-detects first-pass vs. followup by checking whether this reviewer already has a review on the PR and whether it's still open — `--check-followup <N>` below remains available as an explicit override that always forces `MODE=followup`.
 
 The skill owns: pre-flight (`gh auth`, `gh pr view`), ephemeral worktree under `/tmp/swe-workbench-pr-review/<N>`, ticket-context chain, reviewer invocation with footer instruction, decision-footer parsing, GraphQL thread fetch + key and fuzzy dedup, single-review submission (inline comments and PR-level findings in one `pulls/<N>/reviews` POST, skipped when the decision is unchanged and nothing is new), non-blocking cleanup. See `skills/workflow-pr-review/SKILL.md` for the full 7-step contract and failure-mode handling.
 

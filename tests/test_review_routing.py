@@ -403,3 +403,16 @@ class TestDeeperPassSuggestionRules:
 
     def test_performance_has_no_size_cap(self):
         assert "200 lines" not in self._rule("performance")
+
+
+def _section(start: str, end: str) -> str:
+    """Slice between two real headings; both are also mentioned inline earlier in the file."""
+    text = REVIEW_PATH.read_text(encoding="utf-8")
+    first = re.search(rf"^{start}$", text, re.MULTILINE).start()
+    return text[first:re.search(rf"^{end}$", text, re.MULTILINE).start()]
+
+
+def test_mode_lines_open_the_local_report_and_precede_the_pr_review():
+    """A fresh session skipped them when the report format never asked for them."""
+    assert "Open the report with the Step 2 lines, verbatim" in _section("## Local-diff mode", "## PR mode")
+    assert "Print the Step 2 lines before invoking" in _section("## PR mode", "## Specialist post sub-flow")
