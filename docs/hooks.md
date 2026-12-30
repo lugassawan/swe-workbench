@@ -51,7 +51,8 @@ sandboxed, with or without `file`. These still prompt:
   `cp`, `npm`, `xargs` and `python3` are not on it), a `git` subcommand that
   writes or uses the network, `sed -i`, `find -exec` or `-delete`, `sort -o`,
   `git grep -O`, `--ext-diff`, `--textconv`, `rg --pre`, awk's `system(`,
-  `getline` or pipe to a string, assigning `PATH`, `GIT_*` or a pager, a function
+  `getline` or output pipe, setting `PATH`, `GIT_*` or a pager (also through
+  `for`, `read`, `printf -v` or `${NAME:=…}`), a function
   definition, a background `&`, a redirect to a file, a heredoc, a backtick or
   process substitution.
 - Python that mentions writing files, the network, subprocesses, `ctypes`,

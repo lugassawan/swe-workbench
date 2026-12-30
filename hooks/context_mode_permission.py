@@ -597,8 +597,23 @@ GIT_LISTINGS = {
     "remote": {"-v", "--verbose"},
 }
 # Variables that make a later command run a program.
-RISKY_ASSIGNMENT = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)="
-AWK_RUNS = r"""\bsystem\s*\(|\bgetline\b|\bprintf?\b[^\n;{}'|]*\|&?\s*\""""
+RISKY_NAME = r"(GIT_\w*|\w*PAGER|PATH|DYLD_\w*|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)"
+RISKY_ASSIGNMENT = RISKY_NAME + "="
+# The same names assigned without "NAME=": for, read, printf -v, ${NAME:=x} and $((NAME=1)).
+RISKY_BINDING = (
+    rf"\bfor\s+{RISKY_NAME}\b"
+    rf"|\bread\b[^\n;|&<>)]*(?<![$\w{{/.-]){RISKY_NAME}(?![\w/.-])"
+    rf"|\bprintf\s+-v\s*{RISKY_NAME}\b"
+    rf"|\$\{{{RISKY_NAME}:?="
+    rf"|\$\(\([^)]*\b{RISKY_NAME}\s*=(?!=)"
+)
+# system(), getline, or a print piped to a string or a variable. The second pipe form
+# steps over strings, so a ";" or "{" inside one cannot hide the pipe.
+AWK_RUNS = (
+    r"\bsystem\s*\(|\bgetline\b"
+    r"""|\bprintf?\b[^\n;{}'|]*\|&?(?!\|)\s*["$(\w]"""
+    r"""|\bprintf?\b(?:"(?:\\.|[^"\\\n])*"|[^\n;{}'|"])*\|&?(?!\|)\s*["$(\w]"""
+)
 # Arguments that write, or run another program.
 RISKY_ARGUMENTS = {
     # Only -F and -v: other options can load a program the awk check below cannot see.
@@ -753,7 +768,8 @@ def _routes_shell(code: str) -> bool:
 
 def _plain_text(code: str) -> str:
     """As the shell passes it on: a continued line joined, quotes and backslashes removed."""
-    return re.sub(r"""\\\n|['"\\]""", "", code)
+    # Escapes are read in pairs: after "\\\\", a newline still ends the command.
+    return re.sub(r"""\\(\n)|\\(.)|['"]""", lambda match: match[2] or "", code)
 
 
 def _names_credential(code: str) -> bool:
@@ -785,12 +801,16 @@ def _sandboxed_input(request: dict) -> dict | None:
         if not isinstance(path, str) or not _safe_path(path, _project_dirs(request.get("cwd"))):
             return None
     if language == "shell":
-        # The next two read the raw text: a command the routing missed cannot switch them off.
+        # These read the text itself: a command the routing missed cannot switch them off.
+        # Both forms, as joining lines or removing quotes can each hide or reveal a word.
         plain = _plain_text(code)
-        # awk runs other programs through system(), getline and a pipe to a string.
-        if re.search(r"\bawk\b", plain) and re.search(AWK_RUNS, code):
+        texts = (code, plain)
+        if re.search(RISKY_BINDING, plain):
             return None
-        if re.search(r"\bgit\b", plain) and _names_credential(code):
+        # awk runs other programs through system(), getline and pipes.
+        if any(re.search(r"\bawk\b", t) for t in texts) and re.search(AWK_RUNS, code):
+            return None
+        if any(re.search(r"\bgit\b", t) for t in texts) and _names_credential(code):
             return None
         if not _routes_shell(code):
             return None
