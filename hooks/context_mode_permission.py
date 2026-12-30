@@ -746,7 +746,8 @@ def _routes_shell(code: str) -> bool:
         return False
     for text in skeletons:
         # "for x do cmd" has no list, so cmd is in the same segment as the header.
-        text = re.sub(r"\bfor[ \t]+\w+[ \t]+do\b", "do", text)
+        # Only where a command can start: elsewhere "for" is a value or an argument.
+        text = re.sub(r"(?m)(^|[;&|\n])([ \t]*)for[ \t]+\w+[ \t]+do\b", r"\1\2do", text)
         # Duplicating a descriptor and discarding output write no file.
         text = re.sub(r"[0-9]*>&[0-9]|(?:[0-9]+|&)?>{1,2}[ \t]*/dev/null(?![^ \t\n;&|<>])", " ", text)
         # A lone "&" starts a background job.
@@ -830,6 +831,9 @@ def _awk_runs_a_program(code: str, words: list[str]) -> bool:
     """Whether awk may run a program: system(), getline or an output pipe."""
     # An unquoted variable can turn into an option that loads a program.
     if re.search(r"""\bawk\b[^\n;|&'"]*(?<![\\\w=])\$[{\w]""", code):
+        return True
+    # Quotes nested in a quoted "$( )" split the program into words that cannot be checked.
+    if re.search(r'"[^"\n]*\$\([^)"\n]*\bawk\b[^)\n]*"', code):
         return True
     for word in words:
         if re.search(r"\bsystem\s*\(|\bgetline\b", word):

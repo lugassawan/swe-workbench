@@ -75,7 +75,8 @@ sandboxed, with or without `file`. These still prompt:
 - Only programs under system folders, Homebrew, Nix, the Python running the
   hook, and `~/.local/bin`, `~/.cargo/bin`, mise, asdf and pyenv installs can
   run, and only libraries there load. A program or library in the work tree cannot, and one installed elsewhere
-  raises the notice. `sh script.sh` still reads and runs a script.
+  raises the notice. The sandbox does not stop `sh` from reading and running a
+  script, but the hook prompts for that command.
 - The text match is not a shell parser and misses some commands, for example
   one hidden in a variable that `$((x))` evaluates. The sandbox rules above
   still apply to it.
