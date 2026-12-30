@@ -54,11 +54,16 @@ while True:
             length = int(line.split(b":")[1])
     msg = json.loads(sys.stdin.buffer.read(length))
     method, params = msg.get("method"), msg.get("params") or {}
+    open(conf["log"] + ".methods", "a").write("%%s %%s\n" %% (method, json.dumps(params.get("position"))
+                                                             if isinstance(params, dict) else ""))
     if method == "initialized":
         send({"method": "language/status", "params": {"type": conf.get("status", "ServiceReady")}})
     elif method == "exit":
         sys.exit(0)
     elif "id" not in msg:
+        continue
+    elif method == "textDocument/references" and "%%s:%%d" %% (
+            params["textDocument"]["uri"].rsplit("/", 1)[-1], params["position"]["line"] + 1) in conf.get("hang", []):
         continue
     elif method == "workspace/executeCommand":
         send({"id": msg["id"], "result": {"data": [{"path": p} for p in conf["sources"]]}})
@@ -108,6 +113,7 @@ def jvm(tmp_path):
         run=run, repo=repo, env=env, bindir=bindir,
         starts=lambda: log.read_text().splitlines() if log.exists() else [],
         data=tmp_path / "cache/swe-workbench/jdtls" / key,
+        methods=lambda: Path(conf["log"] + ".methods").read_text(),
     )
 
 
@@ -123,7 +129,9 @@ def test_batch_uses_one_server_and_a_data_dir_keyed_on_the_full_path(jvm):
     anchors = json.dumps(json.loads(ANCHOR) * 3)
     assert len(_results(jvm.run("jvm-refs", stdin=anchors))) == 3
     assert len(jvm.starts()) == 1
-    assert json.loads(jvm.starts()[0]) == ["-data", str(jvm.data)]
+    # A system property: jdtls ignores the same name sent as an LSP setting.
+    assert json.loads(jvm.starts()[0]) == [
+        "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false", "-data", str(jvm.data)]
 
 
 def test_callers_in_other_files_are_reported_and_the_own_file_is_ignored(jvm):
@@ -177,7 +185,38 @@ def test_an_import_error_is_not_ready(jvm):
 def test_missing_jdtls_exits_3(jvm):
     (jvm.bindir / "jdtls").unlink()
     assert jvm.run("jvm-refs", stdin=ANCHOR).returncode == 3
-    assert jvm.run("warmup").returncode == 3
+    warm = jvm.run("warmup")
+    assert warm.returncode == 0 and "not installed" in warm.stdout
+
+
+def test_the_own_file_is_recognised_however_its_uri_is_encoded(jvm):
+    own = (jvm.repo / "src/main/java/x/A.java").resolve().as_uri().replace("A.java", "%41.java")
+    [result] = _results(jvm.run("jvm-refs", stdin=ANCHOR, refs={"A.java:2": [own]}))
+    assert result["callers"] == []
+
+
+def test_one_slow_answer_does_not_discard_the_batch(jvm):
+    anchors = json.dumps([{"path": "src/main/java/x/A.java", "line": n, "symbol": s}
+                          for n, s in ((2, "unused"), (1, "A"))])
+    slow, fine = _results(jvm.run("jvm-refs", "--timeout", "1", stdin=anchors, hang=["A.java:2"]))
+    assert not slow["verified"] and fine["verified"]
+
+
+def test_anchors_past_the_deadline_are_left_unverified(jvm):
+    [result] = _results(jvm.run("jvm-refs", "--deadline", "0", stdin=ANCHOR))
+    assert not result["verified"]
+
+
+def test_the_anchor_is_the_declared_name_not_an_earlier_package_segment(jvm):
+    (jvm.repo / "src/main/java/x/A.java").write_text("class A {\n    java.time.Instant time() { return null; }\n}\n")
+    jvm.run("jvm-refs", stdin=json.dumps([{"path": "src/main/java/x/A.java", "line": 2, "symbol": "time"}]))
+    assert '{"line": 1, "character": 22}' in jvm.methods()
+
+
+def test_warmup_builds_before_exiting_and_marks_only_a_useful_index(jvm):
+    jvm.run("warmup", sources=[])
+    jvm.run("warmup")
+    assert len(jvm.starts()) == 2 and "java/buildWorkspace" in jvm.methods()
 
 
 # ── Scanner side: --jvm-verify ───────────────────────────────────────────────
@@ -242,6 +281,7 @@ def test_jvm_verify_drops_used_rows_and_names_unverified_ones(scan):
     assert "jdtls" in envelope["data"]["funnel"].split("+") and envelope["status"] == "ok"
     [warning] = [w for w in envelope["warnings"] if w["code"] == "jdtls-unimported"]
     assert warning["message"].startswith("1 Java candidate")
+    assert (rows["Dead"]["jvm_verified"], rows["Unseen"]["jvm_verified"]) == (True, False)
 
 
 @pytest.mark.parametrize("code, warning", [(3, "jdtls-missing"), (4, "jdtls-skipped"), (6, "jdtls-skipped")])

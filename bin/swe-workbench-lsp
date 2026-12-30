@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -174,6 +175,9 @@ class LspClient:
     id and auto-acknowledges server->client requests (e.g. workspace/configuration)
     with a null result so the server never blocks waiting on us."""
 
+    shutdown_timeout = 3.0
+    clean_exit = False  # set by close(): the server left without being killed
+
     def __init__(self, cmd, timeout, stderr=subprocess.PIPE):
         self.timeout = timeout
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
@@ -300,7 +304,7 @@ class LspClient:
 
     def close(self):
         try:
-            self.request("shutdown", None, timeout=3)
+            self.request("shutdown", None, timeout=self.shutdown_timeout)
             self.notify("exit", None)
         except (LspError, OSError):
             pass
@@ -309,7 +313,8 @@ class LspClient:
         except OSError:
             pass
         try:
-            self.proc.wait(timeout=3)
+            self.proc.wait(timeout=self.shutdown_timeout)
+            self.clean_exit = True
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
@@ -836,6 +841,8 @@ _JVM_BUILD_FILES = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gra
 
 
 class JdtlsClient(LspClient):
+    shutdown_timeout = 90.0  # shutdown saves the whole workspace; a kill loses the index
+
     def __init__(self, cmd, timeout, log):
         self.status = None
         self.settled = threading.Event()
@@ -905,16 +912,15 @@ def _jdtls_session(root, data_dir, timeout, ready_timeout):
     (data_dir / "swb-root").write_text(str(root), encoding="utf-8")
     log = data_dir / "swb-stderr.log"
     try:
-        client = JdtlsClient([*spec.cmd, "-data", str(data_dir)], timeout, log)
+        # A system property: jdtls ignores it as a setting and would write
+        # .project, .classpath and .settings into the tree.
+        no_metadata = "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false"
+        client = JdtlsClient([*spec.cmd, no_metadata, "-data", str(data_dir)], timeout, log)
     except OSError as exc:
         raise ServerUnavailable(f"{spec.name}: failed to start ({exc})") from exc
     try:
-        params = _initialize_params(root)
-        # Without this jdtls writes .project and .classpath into the tree.
-        params["initializationOptions"] = {
-            "settings": {"java": {"import": {"generatesMetadataFilesAtProjectRoot": False}}}}
         try:
-            client.request("initialize", params)
+            client.request("initialize", _initialize_params(root))
         except LspProtocolError:
             raise LspProtocolError(f"{shutil.which(spec.cmd[0])} exited during startup; see {log}") from None
         client.notify("initialized", {})
@@ -923,6 +929,23 @@ def _jdtls_session(root, data_dir, timeout, ready_timeout):
         yield client
     finally:
         client.close()
+
+
+def _exit_on_sigterm():
+    """So a killed caller still runs `close()` instead of orphaning jdtls."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_TIMEOUT))
+
+
+def _declared_column(text_line, symbol):
+    """Column of the name being declared, not of an earlier segment that happens
+    to spell it (`java.time.Instant time()`)."""
+    name = re.escape(symbol)
+    for pattern in (rf"\b(?:class|interface|enum|record)\s+({name})\b", rf"(?<![.\w$])({name})\s*\(",
+                    rf"\b({name})\b"):
+        match = re.search(pattern, text_line)
+        if match:
+            return match.start(1)
+    raise AnchorError(f"symbol {symbol!r} not found on the anchored line")
 
 
 def _source_folders(client):
@@ -935,10 +958,14 @@ def _jdtls_refs(client, root, folders, anchor):
     result = {"verified": False, "callers": []}
     if not any(folder in path.parents for folder in folders):
         return result
-    line0, col0 = _resolve_position(path, anchor["line"], None, anchor["symbol"])
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines, line0 = text.split("\n"), anchor["line"] - 1  # the scanner's line numbering
+    if not 0 <= line0 < len(lines):
+        raise AnchorError("anchor line out of range")
+    col0 = _declared_column(lines[line0], anchor["symbol"])
     uri = path.as_uri()
     client.notify("textDocument/didOpen", {"textDocument": {
-        "uri": uri, "languageId": "java", "version": 1, "text": path.read_text(encoding="utf-8", errors="replace")}})
+        "uri": uri, "languageId": "java", "version": 1, "text": text}})
 
     def ask(declaration):
         return client.request("textDocument/references", {
@@ -947,8 +974,9 @@ def _jdtls_refs(client, root, folders, anchor):
 
     # Same-file uses are dropped: the text scan already judged them, and it
     # rightly ignores a class that only names itself (logger, constructor).
-    callers = {ref["uri"] for ref in ask(False) if ref.get("uri") != uri}
-    result["callers"] = sorted(os.path.relpath(unquote(urlparse(c).path), root) for c in callers)
+    # Compared as paths: Java and Python percent-encode `@ ( ) +` differently.
+    callers = {Path(unquote(urlparse(ref["uri"]).path)).resolve() for ref in ask(False)} - {path}
+    result["callers"] = sorted(os.path.relpath(c, root) for c in callers)
     result["verified"] = bool(callers) or bool(ask(True))  # nothing at all: the anchor did not resolve
     client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
     return result
@@ -958,15 +986,20 @@ def cmd_jvm_refs(args):
     root = Path(args.root or os.getcwd()).resolve()
     anchors = json.load(sys.stdin)
     _server_for_ext(".java")
+    _exit_on_sigterm()
     data_dir = _jdtls_data_dir(root)
     with _data_lock(data_dir), _jdtls_session(root, data_dir, args.timeout, args.ready_timeout) as client:
         folders = _source_folders(client)
-        results = []
+        results, deadline = [], time.monotonic() + args.deadline
         for anchor in anchors:
+            unverified = {"verified": False, "callers": []}
+            if time.monotonic() >= deadline:  # answer with what we have
+                results.append(unverified)
+                continue
             try:
                 results.append(_jdtls_refs(client, root, folders, anchor))
-            except AnchorError:
-                results.append({"verified": False, "callers": []})
+            except (AnchorError, LspTimeout, LspServerError):
+                results.append(unverified)
     json.dump({"results": results}, sys.stdout)
     return EXIT_OK
 
@@ -990,7 +1023,12 @@ def cmd_warmup(args):
     if not fingerprint:
         print("warmup skipped: not a Maven or Gradle project")
         return EXIT_OK
-    _server_for_ext(".java")
+    try:
+        _server_for_ext(".java")
+    except ServerUnavailable:
+        print("warmup skipped: jdtls is not installed")
+        return EXIT_OK
+    _exit_on_sigterm()
     _prune_dead_caches()
     data_dir = _jdtls_data_dir(root)
     marker = data_dir / "swb-fingerprint"
@@ -1001,7 +1039,10 @@ def cmd_warmup(args):
                 return EXIT_OK
             with _jdtls_session(root, data_dir, args.timeout, args.ready_timeout) as client:
                 folders = _source_folders(client)
-            marker.write_text(fingerprint, encoding="utf-8")
+                # ServiceReady precedes the build and index jobs; wait for them.
+                client.request("java/buildWorkspace", False, timeout=args.ready_timeout)
+            if folders and client.clean_exit:
+                marker.write_text(fingerprint, encoding="utf-8")
     except JdtlsBusy:
         print("warmup skipped: index is busy")
         return EXIT_OK
@@ -1049,7 +1090,9 @@ def build_parser():
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--ready-timeout", type=float, default=600.0, help="seconds to wait for the import")
         _add_common(p)
-        p.set_defaults(func=fn)
+        p.set_defaults(func=fn, timeout=180.0)  # a first query can wait on indexing
+        if name == "jvm-refs":
+            p.add_argument("--deadline", type=float, default=600.0, help="seconds of querying before answering")
 
     p_check = sub.add_parser("check", help="report per-language server availability (no server spawn)")
     _add_common(p_check)

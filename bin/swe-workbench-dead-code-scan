@@ -21,7 +21,7 @@ Java and Kotlin get a structural pass (types, direct members, Kotlin top-level
 functions) instead of line rules. Config, markup and template files (XML, YAML,
 JSON, HTML, …), `META-INF`, build, Groovy and Scala files are references only,
 seen by JVM definitions alone. JVM
-rows are never LSP-verified. Public API is a safe-keep only inside a published
+rows are not part of that pass; Java rows are rechecked only with `--jvm-verify`. Public API is a safe-keep only inside a published
 library (a publish marker in the module or an ancestor build file).
 
 `--jvm-verify` rechecks Java candidates through `swe-workbench-lsp jvm-refs`.
@@ -92,7 +92,8 @@ DEFAULT_MAX_JVM_FILES = 50000
 # longer grows with the file count and the cap can sit far higher.
 DEFAULT_MAX_SCOPED_FILES = 50000
 MAX_LSP_VERIFIES = 50
-JDTLS_READY_SECONDS = 600  # matches `swe-workbench-lsp jvm-refs --ready-timeout`
+# Above `jvm-refs`'s own limits: 600 s import, 600 s querying, 180 s last answer, 180 s shutdown.
+JDTLS_OUTER_SECONDS = 1800
 MARKER_NOTE_MAX = 300
 MAX_DECORATOR_SPAN = 30  # lines walked upward to find a multi-line decorator's opener
 
@@ -1591,7 +1592,7 @@ def lsp_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
 def _jdtls_install_hint() -> str:
     if sys.platform == "darwin" or shutil.which("brew"):
         return "brew install jdtls"
-    return "unpack a release from https://download.eclipse.org/jdtls/snapshots/ and put its bin/jdtls on PATH"
+    return "unpack a release from https://download.eclipse.org/jdtls/milestones/ and put its bin/jdtls on PATH"
 
 
 def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict], bool]:
@@ -1605,7 +1606,7 @@ def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
     try:
         proc = subprocess.run(
             [_lsp_bin(), "jvm-refs", "--root", str(root)], input=json.dumps(anchors),
-            capture_output=True, text=True, timeout=JDTLS_READY_SECONDS + 60 + len(anchors),
+            capture_output=True, text=True, timeout=JDTLS_OUTER_SECONDS,
         )
         if proc.returncode == 3:
             warnings.append(_warning(
@@ -1622,6 +1623,7 @@ def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
         return rows, False
     cleared, unverified = [], 0
     for row, result in zip(targets, results):
+        row["jvm_verified"] = bool(result["verified"])
         if not result["verified"]:
             unverified += 1
             continue
@@ -1635,7 +1637,8 @@ def jvm_verify(root: Path, rows: list[dict], warnings: list) -> tuple[list[dict]
     if unverified:
         warnings.append(_warning(
             "jdtls-unimported",
-            f"{unverified} Java candidate(s) are outside the projects jdtls imported; they are text-only",
+            f"{unverified} Java candidate(s) could not be verified (not imported or not resolved by jdtls); "
+            "rows with jvm_verified=false are text-only",
         ))
     return [r for r in rows if r not in cleared], unverified < len(targets)
 
