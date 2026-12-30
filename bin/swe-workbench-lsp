@@ -894,15 +894,14 @@ def _data_lock(data_dir):
 
 def _build_fingerprint(root):
     """Changes when a build file does; empty when this is not a Maven or Gradle tree."""
-    if not any((root / name).is_file() for name in _JVM_BUILD_FILES):
-        return ""
-    digest = hashlib.sha256()
+    digest, found = hashlib.sha256(), False
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIR_NAMES and not d.startswith("."))
         for name in sorted(_JVM_BUILD_FILES.intersection(filenames) | {f for f in filenames if f.endswith(".gradle")}):
+            found = True
             info = os.lstat(os.path.join(dirpath, name))
             digest.update(f"{dirpath}/{name}:{info.st_mtime_ns}:{info.st_size}\n".encode())
-    return digest.hexdigest()
+    return digest.hexdigest() if found else ""
 
 
 @contextmanager

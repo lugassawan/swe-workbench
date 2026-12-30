@@ -46,7 +46,9 @@ Each candidate row: {"symbol", "kind", "path", "line", "keep_class"
 (candidate|safe-keep|justified), "keep_reason", "note", "detected_by",
 "test_only", "diff_relation", "references": [{"path", "reason"}]} — the reason
 field is "test" (references are only attached to test-only rows; used symbols
-are omitted entirely). `diff_relation` is "" in repo mode; in diff mode it is
+are omitted entirely). With `--jvm-verify`, Java candidates jdtls answered for
+also carry "jvm_verified" (false: text-only); it is absent everywhere else,
+including when jdtls did not run. `diff_relation` is "" in repo mode; in diff mode it is
 "added" (the def sits on a `+` line) or "orphaned" (a candidate whose name
 appears on a deleted non-test line); rows with neither are not emitted.
 
@@ -92,8 +94,9 @@ DEFAULT_MAX_JVM_FILES = 50000
 # longer grows with the file count and the cap can sit far higher.
 DEFAULT_MAX_SCOPED_FILES = 50000
 MAX_LSP_VERIFIES = 50
-# Above `jvm-refs`'s own limits: 600 s import, 600 s querying, 180 s last answer, 180 s shutdown.
-JDTLS_OUTER_SECONDS = 1800
+# Above `jvm-refs`'s worst case: 180 s initialize, 600 s import, 180 s source paths,
+# 600 s querying, 360 s for the last anchor's two requests, 180 s shutdown.
+JDTLS_OUTER_SECONDS = 2400
 MARKER_NOTE_MAX = 300
 MAX_DECORATOR_SPAN = 30  # lines walked upward to find a multi-line decorator's opener
 

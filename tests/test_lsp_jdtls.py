@@ -304,3 +304,11 @@ def test_the_missing_server_warning_carries_the_install_command(monkeypatch):
 @pytest.mark.parametrize("funnel", ["grep", "native"])
 def test_jvm_verify_needs_a_semantic_funnel(scan, funnel):
     assert scan.run("--funnel", funnel, "--jvm-verify").returncode == 1
+
+
+def test_warmup_finds_a_build_that_is_not_at_the_root(jvm):
+    (jvm.repo / "build.gradle").unlink()
+    (jvm.repo / "backend").mkdir()
+    (jvm.repo / "backend/pom.xml").write_text("<project/>\n")
+    jvm.run("warmup")
+    assert len(jvm.starts()) == 1
