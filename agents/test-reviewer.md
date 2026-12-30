@@ -2,7 +2,7 @@
 name: test-reviewer
 description: Test audit specialist — depth-first review of test suites for flakiness, over-mocking at internal boundaries, behaviour-vs-implementation drift
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-testing

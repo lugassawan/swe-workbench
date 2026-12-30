@@ -2,7 +2,7 @@
 name: refactorer
 description: Refactoring specialist — applies Fowler's catalog in small, or class before adding a feature.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Edit, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-refactoring

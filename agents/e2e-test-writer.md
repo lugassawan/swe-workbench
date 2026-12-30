@@ -2,7 +2,7 @@
 name: e2e-test-writer
 description: E2E spec author — explores a live app via Playwright MCP (browser_snapshot → interact → assert); the verifier runs the specs after.
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Glob, Grep, Bash, Write, Skill
 skills:
   - swe-workbench:principle-testing

@@ -2,7 +2,7 @@
 name: reviewer
 description: Senior code reviewer — audits diffs for correctness, design, and comment quality. Invoke when reviewing a PR
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-code-review

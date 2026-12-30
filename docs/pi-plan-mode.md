@@ -44,7 +44,7 @@ rows are the definition.)*
 ## 3. Layering
 
 `phase-policy.ts` is domain — pure data and functions, no Pi SDK import; phase→model resolution
-reuses `MODEL_POLICY`'s tier rows (plan = opus, execute = sonnet). `phase.ts` is the adapter
+reuses `MODEL_POLICY`'s tier rows (plan = opus, execute = sonnet), taking the newest model of each family from the same candidate pool as `task`. `phase.ts` is the adapter
 owning every SDK touch, wired from `index.ts` after `registerGuards` so security verdicts win;
 its handler bodies self-wrap per the runner's no-try/catch contract.
 

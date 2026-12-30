@@ -2,7 +2,7 @@
 name: alignment-assessor
 description: Architectural alignment advisor — reads the branch's full diff against the default branch's recent commit history to detect architectural drift, conceptual shifts
 model: sonnet
-effort: xhigh
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 skills:
   - swe-workbench:principle-clean-architecture

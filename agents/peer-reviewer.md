@@ -1,8 +1,8 @@
 ---
 name: peer-reviewer
 description: Fresh-eyes peer review of an already opened pull request by someone who knows nothing about how it was built. Invoke after delivery with a PR number
-model: sonnet
-effort: xhigh
+model: opus
+effort: high
 tools: Read, Grep, Glob, Bash, Skill
 omitClaudeMd: true
 skills:
