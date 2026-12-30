@@ -20,6 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 LSP = ROOT / "bin" / "swe-workbench-lsp"
+_CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 def _load(name, path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
@@ -209,10 +210,9 @@ def scan(tmp_path):
     log = tmp_path / "calls.log"
 
     def run(*args, **conf):
-        env = {**os.environ, "SWB_DEAD_CODE_LSP_BIN": str(stub), "STUB_LOG": str(log), "STUB_CONF": json.dumps(conf)}
-        env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
+        stubbed = {"SWB_DEAD_CODE_LSP_BIN": str(stub), "STUB_LOG": str(log), "STUB_CONF": json.dumps(conf)}
         return subprocess.run([sys.executable, str(SCANNER), "--root", str(repo), *args],
-                              capture_output=True, text=True, env=env, timeout=60)
+                              capture_output=True, text=True, env={**_CLEAN_ENV, **stubbed}, timeout=60)
 
     return SimpleNamespace(run=run, calls=lambda: log.read_text().split() if log.exists() else [])
 
