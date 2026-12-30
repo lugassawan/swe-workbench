@@ -62,7 +62,7 @@ Use this path when no coordinated-stack plan is requested.
 | Behavioral test | Dependency semantic change | Read release notes; update assertions |
 | Transitive / peer | Incompatible dependency constraints | Resolve or isolate |
 | CVE persists | Old transitive pin | Override only the affected transitive version |
-| Pi catalog ratchet | Bundled catalog differs from committed snapshot | Follow the Phase 2 re-point-or-acknowledge decision; never bypass the ratchet |
+| Pi catalog ratchet | The target repository commits a catalog snapshot and the bundled catalog differs | Follow the Phase 2 re-point-or-acknowledge decision; never bypass the ratchet |
 
 **Abort path:** if a major upgrade will not reconcile cleanly, pin the last-good versions and file an issue rather than ship a half-migration.
 

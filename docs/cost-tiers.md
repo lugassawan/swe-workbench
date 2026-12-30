@@ -115,7 +115,7 @@ two ever need to diverge. Feeding each tier's default effort (the table above) t
 
 | Tier | anthropic | openai-codex | zai | google / antigravity |
 |---|---|---|---|---|
-| opus | `claude-opus-{v}:high` | `gpt-{v}-astra:high` | `glm-{v}:max` | `gemini-4-argon:high` (or `gemini-{v}-pro-preview:high`) |
+| opus | `claude-opus-{v}:high` | `gpt-{v}-astra:high` | `glm-{v}:max` | `gemini-4-argon:high` (or `gemini-{v}-pro{preview?}:high`) |
 | sonnet | `claude-sonnet-{v}:high` | `gpt-{v}-terra:high` | `glm-{v}:high` | `gemini-{v}-flash:high` |
 | haiku | `claude-haiku-{v}:high` | `gpt-{v}-luna:high` | `glm-{v}-flash:high` | `gemini-{v}-flash-lite:high` |
 

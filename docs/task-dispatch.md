@@ -85,7 +85,8 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
 - Each cell names a model **family**, not a version: a selector such as `claude-opus-{v}`, and
   `pi/extensions/model-family.ts` takes the newest version of it in the candidate pool. `{v}` is at
   most two short numeric parts and the selector is anchored at both ends, so dated, `-preview` and
-  `-latest` siblings never match, and versions compare numerically (`5.9` < `5.10`). A selector
+  `-latest` siblings never match (the Google Pro fallback's `{preview?}` slot is the one opt-in: it
+  admits `-preview`, and a release wins a tie with its own preview), and versions compare numerically (`5.9` < `5.10`). A selector
   without `{v}` is an exact id; when a cell lists several selectors, the first with any match wins.
   Nothing matching is a `model-unavailable` fallback — loud (a structured reason, a UI warning
   when available, and a `[swe-workbench] …` line in the tool result content even headless).
@@ -102,8 +103,8 @@ of model-dispatch mapping itself, and the actual implementation avoids it entire
   the chosen id, and `--models`/`enabledModels` scoping holds a version back (it applies to every
   tier and to the plan/execute flip, so list a model for each). A family that is
   renamed (Google's `gemini-4-argon` is one) is not followed: it needs a new selector here, and an
-  exact selector listed first outranks any later release until then. The Google Pro fallback
-  matches `-pro-preview` ids only. Check these at each cost audit.
+  exact selector listed first outranks any later release until then. Check both at each cost
+  audit.
 - Reasoning depth is resolved the same way, not left to the parent session's own `--thinking`
   setting: each (provider, tier) cell also carries an exhaustive portable-effort ->
   effective-thinking-level map. For `anthropic` and `openai-codex` this is the identity (portable

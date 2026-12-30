@@ -2175,12 +2175,12 @@ _TICKET_DEFAULT_MATRIX = {
         "haiku": ("glm-{v}-flash", "high"),
     },
     "google": {
-        "opus": (["gemini-4-argon", "gemini-{v}-pro-preview"], "high"),
+        "opus": (["gemini-4-argon", "gemini-{v}-pro{preview?}"], "high"),
         "sonnet": ("gemini-{v}-flash", "high"),
         "haiku": ("gemini-{v}-flash-lite", "high"),
     },
     "antigravity": {
-        "opus": (["gemini-4-argon", "gemini-{v}-pro-preview"], "high"),
+        "opus": (["gemini-4-argon", "gemini-{v}-pro{preview?}"], "high"),
         "sonnet": ("gemini-{v}-flash", "high"),
         "haiku": ("gemini-{v}-flash-lite", "high"),
     },

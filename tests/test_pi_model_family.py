@@ -48,6 +48,18 @@ _CASES = {
         "gemini-3.1-pro-preview",
     ),
     "exact_selector_ignores_siblings": (["gemini-4-argon"], ["gemini-4-argon-2", "gemini-4-argon"], "gemini-4-argon"),
+    "newer_release_beats_an_older_preview": (
+        ["gemini-{v}-pro{preview?}"], ["gemini-3.1-pro-preview", "gemini-3.5-pro"], "gemini-3.5-pro",
+    ),
+    "newer_preview_beats_an_older_release": (
+        ["gemini-{v}-pro{preview?}"], ["gemini-2.5-pro", "gemini-3.1-pro-preview"], "gemini-3.1-pro-preview",
+    ),
+    "release_beats_preview_of_the_same_version": (
+        ["gemini-{v}-pro{preview?}"], ["gemini-3.5-pro-preview", "gemini-3.5-pro"], "gemini-3.5-pro",
+    ),
+    "optional_preview_admits_no_other_suffix": (
+        ["gemini-{v}-pro{preview?}"], ["gemini-4-pro-preview-customtools", "gemini-3.1-pro-preview"], "gemini-3.1-pro-preview",
+    ),
     "no_match": (["claude-opus-{v}"], ["claude-sonnet-5-5"], None),
     "empty_pool": (["claude-opus-{v}"], [], None),
 }

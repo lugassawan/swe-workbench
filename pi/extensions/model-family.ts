@@ -1,16 +1,18 @@
 /**
  * Picks a model id from the ids on offer, given preference-ordered selectors. A selector is an
  * exact id, or a template holding `{v}` for a version — `claude-opus-{v}` takes the newest
- * claude-opus on offer.
+ * claude-opus on offer. `{preview?}` admits an optional `-preview`, so a family's previews and
+ * releases compete on version, and the release wins a tie.
  *
  * Layer: domain, same SDK-free posture as model-policy.ts — pure functions over strings.
  *
  * `{v}` is at most two short numeric parts, and the template is anchored at both ends, so dated,
- * `-preview` and `-latest` siblings are never mistaken for a newer version.
+ * `-latest` and (without `{preview?}`) `-preview` siblings are never mistaken for a newer version.
  */
 
 const VERSION_SLOT = "{v}";
 const VERSION_PATTERN = "(\\d{1,2}(?:[.-]\\d{1,2})?)";
+const PREVIEW_SLOT = "{preview?}";
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -26,12 +28,18 @@ function compareVersions(a: string, b: string): number {
 function newestMatch(selector: string, ids: readonly string[]): string | undefined {
   if (!selector.includes(VERSION_SLOT)) return ids.find((id) => id === selector);
 
-  const pattern = new RegExp(`^${selector.split(VERSION_SLOT).map(escapeRegExp).join(VERSION_PATTERN)}$`);
+  const literal = (part: string) => part.split(PREVIEW_SLOT).map(escapeRegExp).join("(?:-preview)?");
+  const pattern = new RegExp(`^${selector.split(VERSION_SLOT).map(literal).join(VERSION_PATTERN)}$`);
   let best: { id: string; version: string } | undefined;
   for (const id of ids) {
     const version = pattern.exec(id)?.[1];
     if (version === undefined) continue;
-    if (best === undefined || compareVersions(version, best.version) > 0) best = { id, version };
+    if (best !== undefined) {
+      const order = compareVersions(version, best.version);
+      // Equal versions differ only by `-preview`: the shorter id is the release.
+      if (order < 0 || (order === 0 && id.length >= best.id.length)) continue;
+    }
+    best = { id, version };
   }
   return best?.id;
 }

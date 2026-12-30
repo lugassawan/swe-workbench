@@ -139,7 +139,7 @@ interface TierPolicy {
 /** One Gemini row for google and antigravity — both resolve through the pinned google.json
  *  catalog. To diverge one, spread and override a tier: `{ ...GEMINI_TIERS, haiku: … }`. */
 const GEMINI_TIERS: Readonly<Record<ModelTier, TierPolicy>> = {
-  opus: { model: ["gemini-4-argon", "gemini-{v}-pro-preview"], thinking: GOOGLE_NEAREST_REAL_RUNG },
+  opus: { model: ["gemini-4-argon", "gemini-{v}-pro{preview?}"], thinking: GOOGLE_NEAREST_REAL_RUNG },
   sonnet: { model: "gemini-{v}-flash", thinking: GOOGLE_NEAREST_REAL_RUNG },
   haiku: { model: "gemini-{v}-flash-lite", thinking: GOOGLE_NEAREST_REAL_RUNG },
 };
