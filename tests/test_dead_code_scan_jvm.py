@@ -823,3 +823,45 @@ def test_rest_exported_repository_methods_are_kept(tmp_path):
     rows = _rows(tmp_path, {"src/main/java/x/R.java":
         "@RepositoryRestResource\ninterface R { Object findByName(String n); }\n"})
     assert rows["findByName"]["keep_reason"] == "served over HTTP by Spring Data REST"
+
+
+@pytest.mark.parametrize("ext", ["ftlh", "ftlx"])
+def test_spring_boot_freemarker_suffixes_are_references(tmp_path, ext):
+    rows = _rows(tmp_path, {"src/main/java/x/Fmt.java": "class Fmt { String rupiah(int v) { return \"\"; } }\n",
+                            f"src/main/resources/templates/i.{ext}": "${fmt.rupiah(1)} Fmt\n"})
+    assert "rupiah" not in rows
+
+
+@pytest.mark.parametrize("template", [
+    '"${a.joinToString { "x" }}"', '"${if (x) { "a" } else { "b" }}"', '"${m.getOrElse(k) { "none" }}"',
+])
+def test_template_blocks_containing_strings_parse(template):
+    record = MODULE.parse_text("src/A.kt", ".kt", f"class A {{\n    val s = {template}\n    fun real() {{}}\n}}\n")
+    assert not record.unparsed and [d.name for d in record.defs] == ["A", "real"]
+
+
+def test_a_java_package_named_vendor_is_not_vendored_code(tmp_path):
+    rows = _rows(tmp_path, {"src/main/java/com/acme/vendor/V.java": "class VendorService {}\n"})
+    assert rows["VendorService"]["keep_class"] == "candidate"
+
+
+def test_reference_records_keep_only_names_jvm_files_declare(tmp_path, monkeypatch):
+    _write(tmp_path, "src/A.java", "class Alpha {}\n")
+    _write(tmp_path, "data.json", '{"Alpha": "noise1", "noise2": "noise3"}\n')
+    seen = {}
+    real = MODULE.classify
+    monkeypatch.setattr(MODULE, "classify", lambda records, entries: seen.update(
+        {r.relpath: r.idents for r in records}) or real(records, entries))
+    MODULE.scan_root(str(tmp_path), funnel="grep")
+    assert seen["data.json"] == {"Alpha"}
+
+
+def test_a_shared_publish_script_covers_only_modules_that_name_it(tmp_path):
+    rows = _rows(tmp_path, {
+        "gradle/publish.gradle": "apply plugin: 'maven-publish'\n",
+        "sdk/build.gradle": 'apply from: "$rootDir/gradle/publish.gradle"\n',
+        "sdk/src/main/java/x/Sdk.java": "public class Sdk {}\n",
+        "domain/build.gradle": "plugins { id 'java-library' }\n",
+        "domain/src/main/java/x/Domain.java": "public class Domain {}\n",
+    })
+    assert (rows["Sdk"]["keep_class"], rows["Domain"]["keep_class"]) == ("safe-keep", "candidate")
